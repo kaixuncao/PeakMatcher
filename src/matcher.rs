@@ -207,7 +207,10 @@ pub fn match_ppm(
 
         let position = index.partition_point(|(mz, _)| *mz < experimental_mz);
         let mut best: Option<(f64, usize, f64, f64)> = None; // (abs_ppm, db_row, db_mz, ppm)
-        let candidates = [position.checked_sub(1), (position < index.len()).then_some(position)];
+        let candidates = [
+            position.checked_sub(1),
+            (position < index.len()).then_some(position),
+        ];
         for candidate in candidates.into_iter().flatten() {
             let (db_mz, db_row) = index[candidate];
             let Some(ppm) = ppm_error(experimental_mz, db_mz) else {

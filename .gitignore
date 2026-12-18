@@ -1,0 +1,6 @@
+/target/
+/.tools/
+/dist/*.exe
+/dist/*.zip
+*.pdb
+__pycache__/

@@ -25,7 +25,10 @@ fn parses_semicolon_scientific_export_with_comments_and_crlf() {
     assert_eq!(t.metadata[0], "# Exported with SCiLS Lab Version 10.00");
     assert_eq!(t.delimiter, Delimiter::Semicolon);
     assert_eq!(t.newline, Newline::CrLf);
-    assert_eq!(t.headers, vec!["m/z", "Interval Width (+/- Da)", "Color", "Name"]);
+    assert_eq!(
+        t.headers,
+        vec!["m/z", "Interval Width (+/- Da)", "Color", "Name"]
+    );
     assert_eq!(t.rows.len(), 2);
     assert_eq!(t.rows[1][0], "772.553");
     assert!(!t.had_bom);
@@ -153,8 +156,14 @@ fn tolerance_bounds_are_inclusive() {
     let boundary = (100.0_f64 - 100.001) / 100.001 * 1e6;
     let inside = match_ppm(&exp, 0, &db, 0, Tolerance::new(boundary, 0.0).unwrap()).unwrap();
     assert_eq!(inside.results[0].status, MatchStatus::Matched);
-    let outside =
-        match_ppm(&exp, 0, &db, 0, Tolerance::new(boundary + 1e-6, 0.0).unwrap()).unwrap();
+    let outside = match_ppm(
+        &exp,
+        0,
+        &db,
+        0,
+        Tolerance::new(boundary + 1e-6, 0.0).unwrap(),
+    )
+    .unwrap();
     assert_eq!(outside.results[0].status, MatchStatus::NotMatched);
 }
 
@@ -252,8 +261,28 @@ fn export_keeps_original_table_style_and_appends_matches() {
     assert_eq!(parsed.metadata, vec!["# Exported with SCiLS Lab", "#"]);
     assert_eq!(parsed.delimiter, Delimiter::Semicolon);
     assert_eq!(parsed.headers.len(), 3 + 6 + 3);
-    assert_eq!(&parsed.headers[..6], &["m/z", "Color", "Name", "匹配状态", "匹配数据库行号", "数据库m/z"]);
-    assert_eq!(&parsed.headers[6..], &["差值(Da)", "差值(ppm)", "绝对差值(ppm)", "DB_mz", "DB_formula", "DB_note"]);
+    assert_eq!(
+        &parsed.headers[..6],
+        &[
+            "m/z",
+            "Color",
+            "Name",
+            "匹配状态",
+            "匹配数据库行号",
+            "数据库m/z"
+        ]
+    );
+    assert_eq!(
+        &parsed.headers[6..],
+        &[
+            "差值(Da)",
+            "差值(ppm)",
+            "绝对差值(ppm)",
+            "DB_mz",
+            "DB_formula",
+            "DB_note"
+        ]
+    );
     assert_eq!(parsed.rows.len(), 3);
     assert_eq!(parsed.rows[0][3], "已匹配");
     assert_eq!(parsed.rows[0][4], "1");
@@ -290,7 +319,8 @@ fn export_avoids_duplicate_headers_and_preserves_lf() {
     let exp = table("m/z,匹配状态\n100.0,old\n");
     let db = table("mz,DB_formula\n100.0,C1\n");
     let out = match_ppm(&exp, 0, &db, 0, Tolerance::new(-1.0, 1.0).unwrap()).unwrap();
-    let dir = std::env::temp_dir().join(format!("peak_matcher_test_headers_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("peak_matcher_test_headers_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("result.csv");
     export_csv(&path, &exp, 0, &db, 0, &out, &ExportOptions::default()).unwrap();
@@ -298,7 +328,11 @@ fn export_avoids_duplicate_headers_and_preserves_lf() {
     let mut unique = parsed.headers.clone();
     unique.sort();
     unique.dedup();
-    assert_eq!(unique.len(), parsed.headers.len(), "headers must stay unique");
+    assert_eq!(
+        unique.len(),
+        parsed.headers.len(),
+        "headers must stay unique"
+    );
     assert_eq!(parsed.newline, Newline::Lf);
     assert!(parsed.headers.contains(&"DB_DB_formula".to_string()));
     let _ = std::fs::remove_dir_all(&dir);
