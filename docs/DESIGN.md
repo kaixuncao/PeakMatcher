@@ -63,3 +63,31 @@
 - 单元/集成测试覆盖解析、ppm 公式、非对称容差、边界、最近匹配、并列、无效值、导出格式。
 - 用示例 153 条实验数据与 30,790 条数据库记录实际匹配并导出，Rust 结果与独立脚本交叉核对。
 - 构建 release exe，启动检查界面并留存截图。
+
+---
+
+## v1.1.0 增补（2026-12-28）：化合物质谱注释与分析
+
+### 7. 新增模块
+
+- `chem.rs`：分子式解析（Hill 记法）、单同位素质量、9 种内置加合态（名称/模式/增量/电荷/先验）、电子质量修正的理论 m/z、离子式与显示式、由 m/z 与加合态反推中性质量、加合态别名归一化。
+- `schema.rs`：`DbField`（Mz/Formula/Adduct/Ion/Name/Id/ChemMod）规范 title 与别名；`normalize_title` 仅保留字母数字与 CJK 并转小写；`SchemaAlignment::auto` 按别名优先级对齐且列不重复占用；`set_column` 手动覆盖；`missing()/missing_required()/guidance_lines()` 生成重命名指引。
+- `matcher.rs` 扩展：`ErrorUnit { Ppm, Da }`、`Tolerance::new_with_unit`、`match_peaks` 通用匹配；ppm 行为与原 `match_ppm` 完全一致。
+- `annotate.rs`：分子量分类（贪心锚点分组）、加合态推荐（`fit = exp(-0.5·(ppm/5)^2)`，`|ppm|>50` 截断，数据库标注一致时 ×1.5，先验归一化）、注释聚合（概率份额、首选次数、首选均概率、首选均 |ppm|）。
+- `export.rs` 扩展：`export_csv_annotated` 在 6 个匹配列后追加 12 个注释列，再追加 `DB_` 列；`export_csv` 等价于无注释。
+- `charts.rs`：egui `Painter` 自绘范围曲线、误差散点、误差直方图、加合态条形图与候选概率条，支持 hover 提示与点击交互。
+- `app.rs`：三标签页结果区（匹配结果表 / 可视化分析 / 分子量分类）、ppm/Da 单位切换、字段对齐模态窗口、目标范围指标卡、阈值重算、详情页加合态与分类卡片、带注释导出。
+
+### 8. 口径确认
+
+- 质量误差单位：ppm 与 Da 同时支持，按当前单位过滤并取绝对误差最小者。
+- 分子量分类：中性单同位素质量，阈值默认 0.001 Da，锚点为类内最小质量，贪心归并。
+- 加合态推荐为启发式概率，界面与导出均注明「非实验验证」。
+- 字段对齐以数据库 CSV 当前列为基准，缺失字段不猜测，提示重命名或手动指定。
+- 未匹配行注释列留空；导出列顺序为 原始列 → 匹配列 → 注释列 → DB_ 列。
+
+### 9. 验收
+
+- `cargo test --test matching`（20 项）与 `cargo test --test chem`（16 项）全部通过。
+- 真实数据快照（153 行实验、15 条匹配）经 `examples/real_data_check.rs` 与独立 Python `scripts/verify_real_data_v2.py` 复核通过。
+- 界面流程经 `scripts/ui_flow.py` 自动化与截图检查：ppm/Da 切换、缺字段提示与手动对齐、三标签页、图表点击交互、阈值重算与无效输入、带注释导出（39 列）。

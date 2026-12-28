@@ -124,11 +124,13 @@ def main():
     SHOTS.mkdir(parents=True, exist_ok=True)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "shot"
     if cmd == "import-exp":
-        import_file(300, 288, win_path("F:", "数据注释", "实验数据.csv"), "选择实验数据 CSV")
+        path = sys.argv[2] if len(sys.argv) > 2 else win_path("F:", "数据注释", "实验数据.csv")
+        import_file(300, 288, path, "选择实验数据 CSV")
         time.sleep(0.8)
         shot("03_experiment_loaded.png")
     elif cmd == "import-db":
-        import_file(900, 334, win_path("F:", "数据注释", "数据库.csv"), "选择数据库 CSV")
+        path = sys.argv[2] if len(sys.argv) > 2 else win_path("F:", "数据注释", "数据库.csv")
+        import_file(925, 334, path, "选择数据库 CSV")
         time.sleep(3.0)
         activate_main()
         shot("05_ready.png")

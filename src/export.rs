@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
+use crate::annotate::AnnotationOutput;
 use crate::csv_table::Table;
 use crate::matcher::{MatchOutput, MatchStatus};
 
@@ -12,6 +13,22 @@ const MATCH_HEADERS: [&str; 6] = [
     "差值(Da)",
     "差值(ppm)",
     "绝对差值(ppm)",
+];
+
+/// Extra columns appended when an annotation result is supplied.
+pub const ANNOTATION_HEADERS: [&str; 12] = [
+    "中性分子量(Da)",
+    "分子量类别",
+    "分子量分类依据",
+    "推荐加合态",
+    "推荐加合概率(%)",
+    "加合态理论m/z",
+    "加合态离子式",
+    "加合态误差(Da)",
+    "加合态误差(ppm)",
+    "数据库标注加合态",
+    "加合态一致性",
+    "加合态推荐依据",
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -65,11 +82,10 @@ impl From<csv::Error> for ExportError {
     }
 }
 
-/// Write the match result in the experiment CSV's original style.
+/// Write the v1 match result in the experiment CSV's original style.
 ///
 /// Keeps leading `#` metadata, delimiter, original columns and row order. Appends
-/// match columns and every database column prefixed with `DB_`. The output is UTF-8
-/// with BOM so Excel displays the Chinese headers correctly.
+/// the six match columns and every database column prefixed with `DB_`.
 pub fn export_csv(
     path: &Path,
     experiments: &Table,
@@ -77,6 +93,36 @@ pub fn export_csv(
     database: &Table,
     database_col: usize,
     output: &MatchOutput,
+    options: &ExportOptions,
+) -> Result<ExportSummary, ExportError> {
+    export_csv_annotated(
+        path,
+        experiments,
+        experiment_col,
+        database,
+        database_col,
+        output,
+        None,
+        options,
+    )
+}
+
+/// Write the match result with optional molecular-weight classification and
+/// adduct annotation columns.
+///
+/// Keeps leading `#` metadata, delimiter, original columns and row order. Column
+/// order is: original experiment columns, six match columns, twelve annotation
+/// columns (when `annotations` is `Some`), then every database column prefixed
+/// with `DB_`. The output is UTF-8 with BOM so Excel displays Chinese headers.
+#[allow(clippy::too_many_arguments)]
+pub fn export_csv_annotated(
+    path: &Path,
+    experiments: &Table,
+    experiment_col: usize,
+    database: &Table,
+    database_col: usize,
+    output: &MatchOutput,
+    annotations: Option<&AnnotationOutput>,
     options: &ExportOptions,
 ) -> Result<ExportSummary, ExportError> {
     if experiment_col >= experiments.headers.len() {
@@ -102,6 +148,11 @@ pub fn export_csv(
     let mut used: HashSet<String> = headers.iter().cloned().collect();
     for name in MATCH_HEADERS {
         push_unique_header(&mut headers, &mut used, name.to_string());
+    }
+    if annotations.is_some() {
+        for name in ANNOTATION_HEADERS {
+            push_unique_header(&mut headers, &mut used, name.to_string());
+        }
     }
     for name in &database.headers {
         push_unique_header(&mut headers, &mut used, format!("DB_{name}"));
@@ -153,6 +204,11 @@ pub fn export_csv(
             record.push(format_fixed(diff_da, 10));
             record.push(format_fixed(diff_ppm, 6));
             record.push(format_fixed(abs_ppm, 6));
+
+            if let Some(annotations) = annotations {
+                append_annotation_cells(&mut record, annotations, db_row);
+            }
+
             if let Some(db_data) = database.rows.get(db_row) {
                 for column in 0..database.headers.len() {
                     record.push(db_data.get(column).cloned().unwrap_or_default());
@@ -164,8 +220,13 @@ pub fn export_csv(
             }
             matched_rows += 1;
         } else {
-            // Five match columns + all database columns stay empty.
-            for _ in 0..5 + database.headers.len() {
+            // Five match columns + optional annotation columns + database columns stay empty.
+            let annotation_columns = if annotations.is_some() {
+                ANNOTATION_HEADERS.len()
+            } else {
+                0
+            };
+            for _ in 0..5 + annotation_columns + database.headers.len() {
                 record.push(String::new());
             }
         }
@@ -200,6 +261,59 @@ pub fn export_csv(
         matched_rows,
         skipped_rows,
     })
+}
+
+fn append_annotation_cells(record: &mut Vec<String>, annotations: &AnnotationOutput, db_row: usize) {
+    if let Some(info) = annotations
+        .classification
+        .rows
+        .get(db_row)
+        .and_then(|item| item.as_ref())
+    {
+        record.push(format_fixed(info.neutral_mass, 6));
+        record.push(info.class_label.clone());
+        record.push(info.basis.clone());
+    } else {
+        record.push(String::new());
+        record.push(String::new());
+        record.push("无法分类：缺少有效分子式，且无法由 m/z 与加合态反推中性质量".into());
+    }
+
+    if let Some(recommendation) = annotations
+        .adduct_by_db_row
+        .get(db_row)
+        .and_then(|item| item.as_ref())
+    {
+        record.push(recommendation.recommended.clone());
+        record.push(format_fixed(recommendation.probability, 2));
+        record.push(format_fixed(recommendation.theoretical_mz, 6));
+        record.push(recommendation.ion_display.clone());
+        record.push(format_fixed(recommendation.error_da, 8));
+        record.push(format_fixed(recommendation.error_ppm, 4));
+        record.push(recommendation.recorded_adduct.clone().unwrap_or_default());
+        let consistency = match (&recommendation.recorded_adduct, recommendation.recorded_agrees) {
+            (_, Some(true)) => "一致",
+            (_, Some(false)) => "不一致",
+            (Some(_), None) => "未识别",
+            (None, None) => "未标注",
+        };
+        record.push(consistency.into());
+        record.push(recommendation.basis.clone());
+    } else {
+        // 推荐加合态, 概率, 理论 m/z, 离子式, 误差 Da, 误差 ppm
+        for _ in 0..6 {
+            record.push(String::new());
+        }
+        let reason = annotations
+            .adduct_error_by_db_row
+            .get(db_row)
+            .and_then(|item| item.as_ref())
+            .map(|text| format!("未计算：{text}"))
+            .unwrap_or_default();
+        record.push(String::new()); // 数据库标注加合态
+        record.push(String::new()); // 加合态一致性
+        record.push(reason); // 加合态推荐依据
+    }
 }
 
 fn push_unique_header(headers: &mut Vec<String>, used: &mut HashSet<String>, base: String) {

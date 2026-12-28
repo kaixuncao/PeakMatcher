@@ -1,0 +1,5 @@
+# Database whose column titles differ from the canonical Metaspace names
+m/z,compound_name,ion_formula,extra_note
+181.070665,Glucose,C6H12O6+H+,missing formula/adduct titles
+203.052609,Glucose,C6H12O6+Na+,missing formula/adduct titles
+219.026546,Glucose,C6H12O6+K+,missing formula/adduct titles

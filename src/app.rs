@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
@@ -8,8 +9,12 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder};
 
 use peak_matcher::{
-    export_csv, match_ppm, ExportOptions, MatchOutput, MatchStatus, MatchSummary, Table, Tolerance,
+    annotate_matches, export_csv_annotated, match_peaks, AnnotationOptions,
+    AnnotationOutput, DbField, ErrorUnit, ExportOptions, MatchOutput, MatchStatus, MatchSummary,
+    SchemaAlignment, Table, Tolerance,
 };
+
+use crate::charts::{self, ErrorPoint, PeakPoint};
 
 const BG: Color32 = Color32::from_rgb(243, 247, 250);
 const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
@@ -55,6 +60,23 @@ enum Filter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResultTab {
+    Table,
+    Charts,
+    Classes,
+}
+
+impl ResultTab {
+    fn label(self) -> &'static str {
+        match self {
+            ResultTab::Table => "匹配结果表",
+            ResultTab::Charts => "可视化分析",
+            ResultTab::Classes => "分子量分类",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NoticeKind {
     Success,
     Info,
@@ -93,13 +115,22 @@ struct LoadedTable {
     table: Table,
     columns: Vec<peak_matcher::NumericColumn>,
     selected_col: Option<usize>,
+    /// Only populated for the database table; maps canonical chemistry fields to CSV columns.
+    alignment: Option<SchemaAlignment>,
 }
 
 struct ToleranceDialog {
+    unit: ErrorUnit,
     lower_text: String,
     upper_text: String,
     error: Option<String>,
     focus_lower: bool,
+}
+
+struct AlignmentDialog {
+    alignment: SchemaAlignment,
+    auto: SchemaAlignment,
+    error: Option<String>,
 }
 
 pub struct PeakMatcherApp {
@@ -107,12 +138,26 @@ pub struct PeakMatcherApp {
     database: Option<LoadedTable>,
     tolerance: Tolerance,
     tolerance_dialog: Option<ToleranceDialog>,
+    alignment_dialog: Option<AlignmentDialog>,
     results: Option<MatchOutput>,
+    annotations: Option<AnnotationOutput>,
     filter: Filter,
+    adduct_filter: Option<String>,
+    class_filter: Option<usize>,
     selected_row: Option<usize>,
     only_matched_export: bool,
     notice: Option<Notice>,
     last_export: Option<PathBuf>,
+    result_tab: ResultTab,
+    mw_threshold: f64,
+    mw_threshold_text: String,
+    mw_threshold_error: Option<String>,
+    selected_class: Option<usize>,
+    target_min_text: String,
+    target_max_text: String,
+    target_range: Option<(f64, f64)>,
+    range_error: Option<String>,
+    range_filter_enabled: bool,
 }
 
 impl PeakMatcherApp {
@@ -124,12 +169,26 @@ impl PeakMatcherApp {
             database: None,
             tolerance: Tolerance::new(-10.0, 10.0).expect("default tolerance is valid"),
             tolerance_dialog: None,
+            alignment_dialog: None,
             results: None,
+            annotations: None,
             filter: Filter::All,
+            adduct_filter: None,
+            class_filter: None,
             selected_row: None,
             only_matched_export: false,
             notice: None,
             last_export: None,
+            result_tab: ResultTab::Table,
+            mw_threshold: AnnotationOptions::default().mw_threshold_da,
+            mw_threshold_text: "0.001".into(),
+            mw_threshold_error: None,
+            selected_class: None,
+            target_min_text: String::new(),
+            target_max_text: String::new(),
+            target_range: None,
+            range_error: None,
+            range_filter_enabled: false,
         }
     }
 
@@ -145,26 +204,57 @@ impl PeakMatcherApp {
 
     fn clear_results(&mut self) {
         self.results = None;
+        self.annotations = None;
         self.selected_row = None;
         self.last_export = None;
         self.filter = Filter::All;
+        self.adduct_filter = None;
+        self.class_filter = None;
+        self.selected_class = None;
+        self.result_tab = ResultTab::Table;
+        self.target_range = None;
+        self.target_min_text.clear();
+        self.target_max_text.clear();
+        self.range_error = None;
+        self.range_filter_enabled = false;
     }
 
     fn load_file(&mut self, role: Role, path: PathBuf) {
         match Table::from_path(&path) {
             Ok(table) => {
                 let columns = table.numeric_columns();
-                let selected_col = table
-                    .guess_mz_column()
-                    .or_else(|| columns.first().map(|c| c.index));
+                let (selected_col, alignment) = match role {
+                    Role::Experiment => (
+                        table
+                            .guess_mz_column()
+                            .or_else(|| columns.first().map(|c| c.index)),
+                        None,
+                    ),
+                    Role::Database => {
+                        let alignment = SchemaAlignment::auto(&table);
+                        let selected_col = alignment.column(DbField::Mz);
+                        (selected_col, Some(alignment))
+                    }
+                };
                 let row_count = table.rows.len();
                 let column_count = table.headers.len();
                 let delimiter = table.delimiter.label();
+                let alignment_summary = alignment.as_ref().map(|item| item.summary_line());
+                let missing_needed: Vec<DbField> = alignment
+                    .as_ref()
+                    .map(|item| {
+                        item.missing()
+                            .into_iter()
+                            .filter(|field| field.required() || field.needed())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let loaded = LoadedTable {
                     path: path.clone(),
                     table,
                     columns,
                     selected_col,
+                    alignment,
                 };
                 let warning = if loaded.columns.is_empty() {
                     Some("，但没有识别到数值列，请检查文件内容")
@@ -179,24 +269,53 @@ impl PeakMatcherApp {
                 }
                 self.clear_results();
                 let name = file_name(&path);
-                self.notice = Some(match warning {
-                    Some(w) => Notice::info(format!(
-                        "已导入{}「{}」：{} 条记录，{} 列，{}{}",
-                        role.noun(),
-                        name,
-                        row_count,
-                        column_count,
-                        delimiter,
-                        w
-                    )),
-                    None => Notice::success(format!(
-                        "已导入{}「{}」：{} 条记录，{} 列，{}",
-                        role.noun(),
-                        name,
-                        row_count,
-                        column_count,
-                        delimiter
-                    )),
+                self.notice = Some(match role {
+                    Role::Database if !missing_needed.is_empty() => {
+                        let missing_labels = missing_needed
+                            .iter()
+                            .map(|field| field.label())
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        let lead = if selected_col.is_none() {
+                            format!(
+                                "已导入数据库「{}」：{} 条记录，{} 列，{}；但未找到 m/z 字段，暂时无法匹配。缺少字段：{}。",
+                                name, row_count, column_count, delimiter, missing_labels
+                            )
+                        } else {
+                            format!(
+                                "已导入数据库「{}」：{} 条记录，{} 列，{}；已自动对齐标题，但缺少字段：{}。",
+                                name, row_count, column_count, delimiter, missing_labels
+                            )
+                        };
+                        Notice::info(format!(
+                            "{lead} 请点击「字段对齐与重命名指引」查看所需 title 并重命名，或在弹窗中手动指定对应列。"
+                        ))
+                    }
+                    _ => match warning {
+                        Some(w) => Notice::info(format!(
+                            "已导入{}「{}」：{} 条记录，{} 列，{}{}",
+                            role.noun(),
+                            name,
+                            row_count,
+                            column_count,
+                            delimiter,
+                            w
+                        )),
+                        None => {
+                            let suffix = alignment_summary
+                                .map(|summary| format!("；字段对齐：{}", summary))
+                                .unwrap_or_default();
+                            Notice::success(format!(
+                                "已导入{}「{}」：{} 条记录，{} 列，{}{}",
+                                role.noun(),
+                                name,
+                                row_count,
+                                column_count,
+                                delimiter,
+                                suffix
+                            ))
+                        }
+                    },
                 });
             }
             Err(error) => {
@@ -221,13 +340,37 @@ impl PeakMatcherApp {
     fn open_tolerance_dialog(&mut self) {
         if !self.ready_to_match() {
             self.notice = Some(Notice::error(
-                "请先导入实验数据 CSV 和数据库 CSV，并确认各自的数值列。",
+                "请先导入实验数据 CSV 和数据库 CSV，并确认各自的数值列与字段对齐。",
             ));
             return;
         }
+        self.alignment_dialog = None;
         self.tolerance_dialog = Some(ToleranceDialog {
-            lower_text: format_input(self.tolerance.lower_ppm, false),
-            upper_text: format_input(self.tolerance.upper_ppm, true),
+            unit: self.tolerance.unit,
+            lower_text: format_input(self.tolerance.lower, false),
+            upper_text: format_input(self.tolerance.upper, true),
+            error: None,
+            focus_lower: true,
+        });
+    }
+
+    fn open_tolerance_dialog_for_unit(&mut self, unit: ErrorUnit) {
+        if !self.ready_to_match() {
+            self.notice = Some(Notice::error(
+                "请先导入实验数据 CSV 和数据库 CSV，并确认各自的数值列与字段对齐。",
+            ));
+            return;
+        }
+        let (lower, upper) = if unit == self.tolerance.unit {
+            (self.tolerance.lower, self.tolerance.upper)
+        } else {
+            default_bounds_for_unit(unit)
+        };
+        self.alignment_dialog = None;
+        self.tolerance_dialog = Some(ToleranceDialog {
+            unit,
+            lower_text: format_input(lower, false),
+            upper_text: format_input(upper, true),
             error: None,
             focus_lower: true,
         });
@@ -240,7 +383,7 @@ impl PeakMatcherApp {
         let lower = parse_input(&dialog.lower_text);
         let upper = parse_input(&dialog.upper_text);
         let parsed = match (lower, upper) {
-            (Some(l), Some(u)) => Tolerance::new(l, u),
+            (Some(l), Some(u)) => Tolerance::new_with_unit(l, u, dialog.unit),
             (None, _) => Err(peak_matcher::MatchError::InvalidTolerance(
                 "负向允许偏差不是有效数字".into(),
             )),
@@ -262,6 +405,63 @@ impl PeakMatcherApp {
         }
     }
 
+    fn compute_annotations(&self, output: &MatchOutput) -> Result<AnnotationOutput, String> {
+        let database = self.database.as_ref().ok_or_else(|| "缺少数据库".to_string())?;
+        let alignment = database
+            .alignment
+            .as_ref()
+            .ok_or_else(|| "缺少数据库字段对齐".to_string())?;
+        annotate_matches(
+            &database.table,
+            alignment,
+            output,
+            AnnotationOptions {
+                mw_threshold_da: self.mw_threshold,
+            },
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn refresh_annotations(&mut self) -> Result<(), String> {
+        let Some(output) = self.results.clone() else {
+            return Ok(());
+        };
+        let annotations = self.compute_annotations(&output)?;
+        self.annotations = Some(annotations);
+        Ok(())
+    }
+
+    fn reset_range_to_full(&mut self) {
+        let mut min: Option<f64> = None;
+        let mut max: Option<f64> = None;
+        if let Some(output) = self.results.as_ref() {
+            for result in &output.results {
+                if let Some(mz) = result.experimental_mz.filter(|value| value.is_finite() && *value > 0.0) {
+                    min = Some(min.map_or(mz, |current| current.min(mz)));
+                    max = Some(max.map_or(mz, |current| current.max(mz)));
+                }
+            }
+        }
+        match (min, max) {
+            (Some(min), Some(max)) => {
+                let range = if (max - min).abs() < 1e-9 {
+                    (min - 0.5, max + 0.5)
+                } else {
+                    (min, max)
+                };
+                self.target_range = Some(range);
+                self.target_min_text = format!("{:.4}", range.0);
+                self.target_max_text = format!("{:.4}", range.1);
+            }
+            _ => {
+                self.target_range = None;
+                self.target_min_text.clear();
+                self.target_max_text.clear();
+            }
+        }
+        self.range_error = None;
+    }
+
     fn run_matching(&mut self) {
         let Some(experiment) = self.experiment.as_ref() else {
             return;
@@ -270,10 +470,12 @@ impl PeakMatcherApp {
             return;
         };
         let (Some(exp_col), Some(db_col)) = (experiment.selected_col, database.selected_col) else {
-            self.notice = Some(Notice::error("请先为实验数据和数据库选择数值列。"));
+            self.notice = Some(Notice::error(
+                "请先为实验数据和数据库选择数值列，并完成数据库字段对齐。",
+            ));
             return;
         };
-        match match_ppm(
+        match match_peaks(
             &experiment.table,
             exp_col,
             &database.table,
@@ -281,33 +483,199 @@ impl PeakMatcherApp {
             self.tolerance,
         ) {
             Ok(output) => {
+                let annotation_result = self.compute_annotations(&output);
                 let summary = &output.summary;
-                self.notice = Some(if summary.matched == 0 {
+                let unit = summary.tolerance.unit;
+                let lower_text = format_input(summary.tolerance.lower, false);
+                let upper_text = format_input(summary.tolerance.upper, true);
+                let base_notice = if summary.matched == 0 {
                     Notice::info(format!(
-                        "匹配完成：{} 条实验记录在 [{}, {}] ppm 内均未找到数据库记录，可尝试放宽容差。",
-                        summary.total,
-                        format_input(summary.tolerance.lower_ppm, false),
-                        format_input(summary.tolerance.upper_ppm, true)
+                        "匹配完成：{} 条实验记录在 [{}, {}] {} 内均未找到数据库记录，可尝试放宽或切换误差单位。",
+                        summary.total, lower_text, upper_text, unit.label()
                     ))
                 } else {
                     Notice::success(format!(
-                        "匹配完成：共 {} 条实验记录，已匹配 {} 条，未匹配 {} 条，数值无效 {} 条（容差 {} ~ {} ppm）。",
+                        "匹配完成：共 {} 条实验记录，已匹配 {} 条，未匹配 {} 条，数值无效 {} 条（容差 {} ~ {} {}）。",
                         summary.total,
                         summary.matched,
                         summary.unmatched,
                         summary.invalid,
-                        format_input(summary.tolerance.lower_ppm, false),
-                        format_input(summary.tolerance.upper_ppm, true)
+                        lower_text,
+                        upper_text,
+                        unit.label()
                     ))
-                });
+                };
                 self.results = Some(output);
                 self.filter = Filter::All;
+                self.adduct_filter = None;
+                self.class_filter = None;
                 self.selected_row = None;
                 self.last_export = None;
+                self.selected_class = None;
+                self.range_filter_enabled = false;
+                self.result_tab = ResultTab::Table;
+                self.reset_range_to_full();
+                match annotation_result {
+                    Ok(annotations) => {
+                        let class_count = annotations.classification.classes.len();
+                        let annotated_matches = annotations.aggregates.annotated_matches;
+                        let total_matches = annotations.aggregates.total_matches;
+                        self.annotations = Some(annotations);
+                        if base_notice.kind == NoticeKind::Success {
+                            self.notice = Some(Notice::success(format!(
+                                "{} 已完成分子量分类（{} 类）与加合态注释（{} / {} 条匹配已计算）。",
+                                base_notice.text, class_count, annotated_matches, total_matches
+                            )));
+                        } else {
+                            self.notice = Some(base_notice);
+                        }
+                    }
+                    Err(error) => {
+                        self.annotations = None;
+                        self.notice = Some(Notice::error(format!(
+                            "匹配完成，但分子量分类 / 加合态注释计算失败：{error}"
+                        )));
+                    }
+                }
             }
             Err(error) => {
                 self.notice = Some(Notice::error(format!("匹配失败：{error}")));
             }
+        }
+    }
+
+    fn reclassify(&mut self) {
+        let parsed = parse_input(&self.mw_threshold_text);
+        let Some(threshold) = parsed else {
+            self.mw_threshold_error = Some("分类阈值不是有效数字".into());
+            return;
+        };
+        if !threshold.is_finite() || threshold < 0.0 || threshold > 1_000_000.0 {
+            self.mw_threshold_error = Some("分类阈值必须是 0–1,000,000 Da 之间的有限数字".into());
+            return;
+        }
+        self.mw_threshold = threshold;
+        self.mw_threshold_text = trim_float(threshold);
+        self.mw_threshold_error = None;
+        self.selected_class = None;
+        self.class_filter = None;
+        match self.refresh_annotations() {
+            Ok(()) => {
+                if let Some(annotations) = self.annotations.as_ref() {
+                    self.notice = Some(Notice::success(format!(
+                        "已按阈值 {} Da 重新分类：{} 个分子量类别，{} 条数据库记录已分类，{} 条无法分类；加合态注释已同步更新。",
+                        trim_float(threshold),
+                        annotations.classification.classes.len(),
+                        annotations.classification.classified,
+                        annotations.classification.unclassified
+                    )));
+                }
+            }
+            Err(error) => {
+                self.notice = Some(Notice::error(format!("重新分类失败：{error}")));
+            }
+        }
+    }
+
+    fn open_alignment_dialog(&mut self) {
+        let Some(database) = self.database.as_ref() else {
+            self.notice = Some(Notice::error("请先导入数据库 CSV。"));
+            return;
+        };
+        let auto = SchemaAlignment::auto(&database.table);
+        let alignment = database.alignment.clone().unwrap_or_else(|| auto.clone());
+        self.tolerance_dialog = None;
+        self.alignment_dialog = Some(AlignmentDialog {
+            alignment,
+            auto,
+            error: None,
+        });
+    }
+
+    fn apply_alignment(&mut self) {
+        let Some(dialog) = self.alignment_dialog.take() else {
+            return;
+        };
+        let Some(database) = self.database.as_mut() else {
+            return;
+        };
+        let Some(mz_col) = dialog.alignment.column(DbField::Mz) else {
+            self.alignment_dialog = Some(AlignmentDialog {
+                alignment: dialog.alignment,
+                auto: dialog.auto,
+                error: Some("必须为 m/z 指定一列（请选择包含前体 m/z 的数值列）。".into()),
+            });
+            return;
+        };
+        let has_positive = database.table.rows.iter().any(|row| {
+            row.get(mz_col)
+                .and_then(|cell| peak_matcher::csv_table::parse_finite(cell))
+                .is_some_and(|value| value > 0.0)
+        });
+        if !has_positive {
+            self.alignment_dialog = Some(AlignmentDialog {
+                alignment: dialog.alignment,
+                auto: dialog.auto,
+                error: Some(format!(
+                    "所选 m/z 列「{}」中没有有效的正数 m/z，请选择其他列。",
+                    database.table.headers.get(mz_col).map(String::as_str).unwrap_or("?")
+                )),
+            });
+            return;
+        }
+        let old_mz = database.selected_col;
+        database.selected_col = Some(mz_col);
+        database.alignment = Some(dialog.alignment);
+        let missing: Vec<DbField> = database
+            .alignment
+            .as_ref()
+            .map(|item| item.missing().into_iter().filter(|field| field.required() || field.needed()).collect())
+            .unwrap_or_default();
+        if old_mz != Some(mz_col) {
+            self.clear_results();
+            self.notice = Some(Notice::info(
+                "字段对齐已更新，m/z 列已更改，请重新设置容差并执行匹配。",
+            ));
+            return;
+        }
+        if self.results.is_some() {
+            match self.refresh_annotations() {
+                Ok(()) => {
+                    let missing_text = if missing.is_empty() {
+                        "所有必需与注释字段均已对齐。".to_string()
+                    } else {
+                        format!(
+                            "仍缺少字段：{}（不影响已有匹配，但相关注释会留空）。",
+                            missing
+                                .iter()
+                                .map(|field| field.label())
+                                .collect::<Vec<_>>()
+                                .join("、")
+                        )
+                    };
+                    self.notice = Some(Notice::success(format!(
+                        "字段对齐已更新，注释已重新计算。{missing_text}"
+                    )));
+                }
+                Err(error) => {
+                    self.notice = Some(Notice::error(format!(
+                        "字段对齐已更新，但重新计算注释失败：{error}"
+                    )));
+                }
+            }
+        } else {
+            self.notice = Some(Notice::info(if missing.is_empty() {
+                "字段对齐已更新，所有必需与注释字段均已对齐。".to_string()
+            } else {
+                format!(
+                    "字段对齐已更新，仍缺少字段：{}。",
+                    missing
+                        .iter()
+                        .map(|field| field.label())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )
+            }));
         }
     }
 
@@ -327,9 +695,14 @@ impl PeakMatcherApp {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "实验数据".into());
-        let default_name = format!("{stem}_ppm匹配结果.csv");
+        let unit = output.summary.tolerance.unit.label();
+        let default_name = if self.annotations.is_some() {
+            format!("{stem}_{unit}匹配与注释结果.csv")
+        } else {
+            format!("{stem}_{unit}匹配结果.csv")
+        };
         let mut dialog = rfd::FileDialog::new()
-            .set_title("导出匹配结果 CSV")
+            .set_title("导出匹配与注释结果 CSV")
             .add_filter("CSV 文件", &["csv"])
             .set_file_name(&default_name);
         if let Some(parent) = experiment.path.parent() {
@@ -344,22 +717,28 @@ impl PeakMatcherApp {
         let options = ExportOptions {
             only_matched: self.only_matched_export,
         };
-        match export_csv(
+        match export_csv_annotated(
             &path,
             &experiment.table,
             exp_col,
             &database.table,
             db_col,
             output,
+            self.annotations.as_ref(),
             &options,
         ) {
             Ok(summary) => {
                 self.last_export = Some(path.clone());
                 self.notice = Some(Notice::success(format!(
-                    "已导出 {} 行（其中已匹配 {} 行，跳过 {} 行）到：{}",
+                    "已导出 {} 行（其中已匹配 {} 行，跳过 {} 行，{}）到：{}",
                     summary.written_rows,
                     summary.matched_rows,
                     summary.skipped_rows,
+                    if self.annotations.is_some() {
+                        "含分子量分类与加合态注释列"
+                    } else {
+                        "不含注释列"
+                    },
                     path.display()
                 )));
             }
@@ -372,14 +751,22 @@ impl PeakMatcherApp {
     fn main_content(&mut self, ui: &mut Ui) {
         // egui 0.31 constrains a scroll area's child UI to the viewport height when a
         // nested table scroll area is present. Giving the page an explicit minimum
-        // height keeps the outer scrollbar functional so the table and the database
-        // detail card stay reachable below the fold.
+        // height keeps the outer scrollbar functional so every section stays reachable.
         if self.results.is_some() {
-            ui.set_min_height(if self.selected_row.is_some() {
-                2200.0
-            } else {
-                1450.0
-            });
+            let min_height = match self.result_tab {
+                ResultTab::Table => {
+                    if self.selected_row.is_some() {
+                        2400.0
+                    } else {
+                        1400.0
+                    }
+                }
+                ResultTab::Charts => 2700.0,
+                // The classes view sizes itself naturally; a forced minimum here
+                // would leave a large blank area below the class table.
+                ResultTab::Classes => 0.0,
+            };
+            ui.set_min_height(min_height);
         }
         self.header(ui);
         if self.notice.is_some() {
@@ -398,7 +785,7 @@ impl PeakMatcherApp {
         ui.add_space(20.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("所有计算均在本机完成 · 差值(ppm) = (实验 m/z − 数据库 mz) ÷ 数据库 mz × 1,000,000")
+                RichText::new("所有计算均在本机完成 · ppm: (实验 m/z − 数据库 mz) ÷ 数据库 mz × 1,000,000 · Da: 实验 m/z − 数据库 mz")
                     .size(11.5)
                     .color(MUTED),
             );
@@ -425,7 +812,7 @@ impl PeakMatcherApp {
                         ui.add_space(1.0);
                         ui.label(
                             RichText::new(
-                                "导入实验与数据库 CSV · 按 ppm 相对误差寻找最接近的数据库记录",
+                                "导入实验与数据库 CSV · ppm / Da 双单位匹配 · 分子量分类与加合态注释 · 交互式可视化",
                             )
                             .size(13.5)
                             .color(Color32::from_rgb(188, 207, 220)),
@@ -482,6 +869,7 @@ impl PeakMatcherApp {
 
     fn data_card(&mut self, ui: &mut Ui, role: Role) {
         let mut choose_clicked = false;
+        let mut alignment_clicked = false;
         let mut new_selection: Option<Option<usize>> = None;
 
         let (number, title, description, choose_label) = match role {
@@ -494,7 +882,7 @@ impl PeakMatcherApp {
             Role::Database => (
                 "02",
                 "数据库 CSV",
-                "导入候选数据库（如 Metaspace 导出）。支持带引号字段及字段内逗号，默认识别 mz / m/z 列。",
+                "导入候选数据库（如 Metaspace 导出）。按列标题自动对齐 m/z、分子式、加合态等字段；缺失时给出重命名指引。",
                 "选择数据库 CSV",
             ),
         };
@@ -506,7 +894,7 @@ impl PeakMatcherApp {
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(172.0);
+            ui.set_min_height(226.0);
             ui.horizontal(|ui| {
                 step_badge(ui, number, ACCENT, ACCENT_SOFT);
                 ui.label(RichText::new(title).size(16.0).strong().color(TEXT));
@@ -607,12 +995,69 @@ impl PeakMatcherApp {
                         };
                         ui.label(RichText::new(range).size(11.5).color(MUTED));
                     }
+                    if role == Role::Database {
+                        if let Some(alignment) = loaded.alignment.as_ref() {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("字段对齐").size(12.5).strong().color(TEXT));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if soft_button(ui, "字段对齐与重命名指引", 168.0, 28.0).clicked() {
+                                        alignment_clicked = true;
+                                    }
+                                });
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                for field in [
+                                    DbField::Mz,
+                                    DbField::Formula,
+                                    DbField::Adduct,
+                                    DbField::Ion,
+                                    DbField::Name,
+                                ] {
+                                    let matched = alignment.field(field);
+                                    if matched.column.is_some() {
+                                        pill(ui, &format!("{} 已对齐", field.label()), GREEN, GREEN_SOFT);
+                                    } else {
+                                        pill(ui, &format!("{} 缺失", field.label()), AMBER, AMBER_SOFT);
+                                    }
+                                }
+                            });
+                            let missing_needed: Vec<DbField> = alignment
+                                .missing()
+                                .into_iter()
+                                .filter(|field| field.required() || field.needed())
+                                .collect();
+                            if !missing_needed.is_empty() {
+                                let labels = missing_needed
+                                    .iter()
+                                    .map(|field| field.label())
+                                    .collect::<Vec<_>>()
+                                    .join("、");
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(format!(
+                                            "缺少字段：{}。点击「字段对齐与重命名指引」查看所需 title，或手动指定对应列。",
+                                            labels
+                                        ))
+                                        .size(11.5)
+                                        .color(AMBER),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        }
+                    }
                 }
             }
         });
 
         if choose_clicked {
             self.choose_file(role);
+        }
+        if alignment_clicked {
+            self.open_alignment_dialog();
         }
         if let Some(selection) = new_selection {
             let target = match role {
@@ -621,6 +1066,11 @@ impl PeakMatcherApp {
             };
             if let Some(loaded) = target {
                 loaded.selected_col = selection;
+                if role == Role::Database {
+                    if let Some(alignment) = loaded.alignment.as_mut() {
+                        alignment.set_column(&loaded.table, DbField::Mz, selection);
+                    }
+                }
             }
             self.clear_results();
             self.notice = Some(Notice::info(format!(
@@ -633,14 +1083,20 @@ impl PeakMatcherApp {
     fn tolerance_card(&mut self, ui: &mut Ui) {
         let ready = self.ready_to_match();
         let has_results = self.results.is_some();
-        let lower_text = format_input(self.tolerance.lower_ppm, false);
-        let upper_text = format_input(self.tolerance.upper_ppm, true);
+        let unit = self.tolerance.unit;
+        let other_unit = match unit {
+            ErrorUnit::Ppm => ErrorUnit::Da,
+            ErrorUnit::Da => ErrorUnit::Ppm,
+        };
+        let lower_text = format_input(self.tolerance.lower, false);
+        let upper_text = format_input(self.tolerance.upper, true);
         let button_text = if has_results {
             "修改容差并重新匹配"
         } else {
             "设置容差并匹配"
         };
         let mut open_clicked = false;
+        let mut switch_unit_clicked = false;
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -649,25 +1105,26 @@ impl PeakMatcherApp {
                     ui.horizontal(|ui| {
                         step_badge(ui, "03", ACCENT, ACCENT_SOFT);
                         ui.label(
-                            RichText::new("匹配容差（ppm）")
+                            RichText::new("匹配容差与误差单位")
                                 .size(16.0)
                                 .strong()
                                 .color(TEXT),
                         );
+                        pill(ui, &format!("当前单位：{}", unit.label()), ACCENT_DARK, ACCENT_SOFT);
                     });
                     ui.add_space(2.0);
-                    ui.label(
-                        RichText::new("差值(ppm) = (实验 m/z − 数据库 mz) ÷ 数据库 mz × 1,000,000")
-                            .size(12.5)
-                            .color(MUTED),
-                    );
+                    ui.label(RichText::new(unit.formula()).size(12.5).color(MUTED));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary_button(ui, button_text, 218.0, 40.0, ready).clicked() {
                         open_clicked = true;
                     }
                     if !ready {
-                        ui.label(RichText::new("请先导入两份 CSV").size(12.0).color(MUTED));
+                        ui.label(
+                            RichText::new("请先导入两份 CSV 并完成字段对齐")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
                     }
                 });
             });
@@ -676,19 +1133,22 @@ impl PeakMatcherApp {
                 ui.label(RichText::new("当前允许范围").size(12.5).color(MUTED));
                 pill(
                     ui,
-                    &format!("负向 {} ppm", lower_text),
+                    &format!("负向 {} {}", lower_text, unit.label()),
                     ACCENT_DARK,
                     ACCENT_SOFT,
                 );
                 ui.label(RichText::new("～").size(12.5).color(MUTED));
                 pill(
                     ui,
-                    &format!("正向 {} ppm", upper_text),
+                    &format!("正向 {} {}", upper_text, unit.label()),
                     ACCENT_DARK,
                     ACCENT_SOFT,
                 );
+                if soft_button(ui, &format!("切换为 {}", other_unit.label()), 104.0, 28.0).clicked() {
+                    switch_unit_clicked = true;
+                }
                 ui.label(
-                    RichText::new("实验值偏小为负、偏大为正；边界值包含在内，取绝对误差最小者。")
+                    RichText::new("实验值偏小为负、偏大为正；边界值包含在内，按当前单位取绝对误差最小者，并列取数据库行号更小者。")
                         .size(12.0)
                         .color(MUTED),
                 );
@@ -697,6 +1157,8 @@ impl PeakMatcherApp {
 
         if open_clicked {
             self.open_tolerance_dialog();
+        } else if switch_unit_clicked {
+            self.open_tolerance_dialog_for_unit(other_unit);
         }
     }
 
@@ -706,91 +1168,225 @@ impl PeakMatcherApp {
             return;
         };
         let summary = output.summary.clone();
-        let lower_text = format_input(summary.tolerance.lower_ppm, false);
-        let upper_text = format_input(summary.tolerance.upper_ppm, true);
+        let tolerance = summary.tolerance;
+        let lower_text = format_input(tolerance.lower, false);
+        let upper_text = format_input(tolerance.upper, true);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("匹配结果").size(19.0).strong().color(TEXT));
             pill(
                 ui,
-                &format!("容差 {} ~ {} ppm", lower_text, upper_text),
+                &format!(
+                    "容差 {} ~ {} {}",
+                    lower_text,
+                    upper_text,
+                    tolerance.unit.label()
+                ),
                 ACCENT_DARK,
                 ACCENT_SOFT,
             );
+            if let Some(annotations) = self.annotations.as_ref() {
+                pill(
+                    ui,
+                    &format!("分子量类别 {} 类", annotations.classification.classes.len()),
+                    BLUE,
+                    BLUE_SOFT,
+                );
+                pill(
+                    ui,
+                    &format!(
+                        "加合态注释 {}/{}",
+                        annotations.aggregates.annotated_matches,
+                        annotations.aggregates.total_matches
+                    ),
+                    GREEN,
+                    GREEN_SOFT,
+                );
+            }
         });
         ui.add_space(8.0);
         metrics_row(ui, &summary);
         ui.add_space(10.0);
 
+        let mut tab = self.result_tab;
+        ui.horizontal(|ui| {
+            for candidate in [ResultTab::Table, ResultTab::Charts, ResultTab::Classes] {
+                if tab_button(ui, candidate.label(), tab == candidate).clicked() {
+                    tab = candidate;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("结果表筛选 · 范围曲线与误差统计 · 分子量分类依据")
+                        .size(11.5)
+                        .color(MUTED),
+                );
+            });
+        });
+        self.result_tab = tab;
+        ui.add_space(8.0);
+        match tab {
+            ResultTab::Table => self.results_table_tab(ui),
+            ResultTab::Charts => self.charts_tab(ui),
+            ResultTab::Classes => self.classes_tab(ui),
+        }
+    }
+
+    fn results_table_tab(&mut self, ui: &mut Ui) {
+        let Some(output) = self.results.as_ref() else {
+            return;
+        };
+        let summary = output.summary.clone();
+        let unit = summary.tolerance.unit;
+        let annotations = self.annotations.as_ref();
+        let database = self.database.as_ref();
+        let selected_row = self.selected_row;
+        let class_options = matched_class_options(output, annotations);
+
         let mut filter = self.filter;
+        let mut adduct_filter = self.adduct_filter.clone();
+        let mut class_filter = self.class_filter;
+        let mut range_filter_enabled = self.range_filter_enabled;
         let mut only_matched = self.only_matched_export;
         let mut export_clicked = false;
         let mut clicked_row: Option<usize> = None;
-        let selected_row = self.selected_row;
-        let database = self.database.as_ref();
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("筛选").size(12.5).color(MUTED));
                 if filter_chip(ui, "全部", summary.total, filter == Filter::All).clicked() {
                     filter = Filter::All;
                 }
-                if filter_chip(ui, "已匹配", summary.matched, filter == Filter::Matched).clicked()
-                {
+                if filter_chip(ui, "已匹配", summary.matched, filter == Filter::Matched).clicked() {
                     filter = Filter::Matched;
                 }
-                if filter_chip(ui, "未匹配", summary.unmatched, filter == Filter::Unmatched)
-                    .clicked()
-                {
+                if filter_chip(ui, "未匹配", summary.unmatched, filter == Filter::Unmatched).clicked() {
                     filter = Filter::Unmatched;
                 }
-                if filter_chip(ui, "数值无效", summary.invalid, filter == Filter::Invalid).clicked()
-                {
+                if filter_chip(ui, "数值无效", summary.invalid, filter == Filter::Invalid).clicked() {
                     filter = Filter::Invalid;
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary_button(ui, "导出结果 CSV", 142.0, 36.0, true).clicked() {
-                        export_clicked = true;
-                    }
-                    ui.checkbox(&mut only_matched, "仅导出已匹配");
-                });
+                ui.add_space(4.0);
+                ComboBox::from_id_salt("adduct_filter_combo")
+                    .selected_text(
+                        RichText::new(
+                            adduct_filter
+                                .as_deref()
+                                .map(|name| format!("加合态：{name}"))
+                                .unwrap_or_else(|| "全部加合态".into()),
+                        )
+                        .size(12.5),
+                    )
+                    .width(124.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut adduct_filter, None, "全部加合态");
+                        for adduct in peak_matcher::COMMON_ADDUCTS {
+                            ui.selectable_value(
+                                &mut adduct_filter,
+                                Some(adduct.name.to_string()),
+                                adduct.name,
+                            );
+                        }
+                    });
+                ComboBox::from_id_salt("class_filter_combo")
+                    .selected_text(
+                        RichText::new(
+                            class_filter
+                                .and_then(|wanted| {
+                                    class_options
+                                        .iter()
+                                        .find(|(index, _)| *index == wanted)
+                                        .map(|(_, label)| format!("类别：{label}"))
+                                })
+                                .unwrap_or_else(|| "全部类别".into()),
+                        )
+                        .size(12.5),
+                    )
+                    .width(128.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut class_filter, None, "全部类别");
+                        for (index, label) in &class_options {
+                            ui.selectable_value(
+                                &mut class_filter,
+                                Some(*index),
+                                format!("{label}（同类匹配峰）"),
+                            );
+                        }
+                    });
+                ui.checkbox(&mut range_filter_enabled, "仅显示目标范围");
             });
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(2.0);
 
+            let range = if range_filter_enabled {
+                self.target_range
+            } else {
+                None
+            };
+            let visible = visible_result_indices(
+                output,
+                annotations,
+                filter,
+                adduct_filter.as_deref(),
+                class_filter,
+                range,
+            );
             if let Some(db) = database {
-                clicked_row = render_results_table(ui, output, db, filter, selected_row);
+                clicked_row = render_results_table(
+                    ui,
+                    output,
+                    db,
+                    annotations,
+                    &visible,
+                    selected_row,
+                    unit,
+                );
             }
 
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let visible = count_filter(output, filter);
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "当前显示 {} 条 · 点击任意行查看数据库完整记录",
-                        visible
+                        "当前显示 {} 条 · 点击任意行查看数据库记录、加合态概率与分类依据",
+                        visible.len()
                     ))
                     .size(12.0)
                     .color(MUTED),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if summary.db_invalid > 0 {
+                if range_filter_enabled {
+                    if let Some((lo, hi)) = range {
                         ui.label(
-                            RichText::new(format!(
-                                "已忽略数据库无效值 {} 条（非数值或 ≤ 0）",
-                                summary.db_invalid
-                            ))
-                            .size(12.0)
-                            .color(AMBER),
+                            RichText::new(format!("目标范围 {:.4} – {:.4}", lo, hi))
+                                .size(11.5)
+                                .color(ACCENT_DARK),
                         );
                     }
+                }
+                if summary.db_invalid > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "已忽略数据库无效值 {} 条（非数值或 ≤ 0）",
+                            summary.db_invalid
+                        ))
+                        .size(12.0)
+                        .color(AMBER),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if primary_button(ui, "导出结果 CSV", 142.0, 34.0, true).clicked() {
+                        export_clicked = true;
+                    }
+                    ui.checkbox(&mut only_matched, "仅导出已匹配");
                 });
             });
         });
 
         self.filter = filter;
+        self.adduct_filter = adduct_filter;
+        self.class_filter = class_filter;
+        self.range_filter_enabled = range_filter_enabled;
         self.only_matched_export = only_matched;
         if let Some(index) = clicked_row {
             self.selected_row = Some(index);
@@ -810,6 +1406,818 @@ impl PeakMatcherApp {
             });
         }
         self.detail_section(ui);
+    }
+
+    fn charts_tab(&mut self, ui: &mut Ui) {
+        let Some(output) = self.results.as_ref() else {
+            return;
+        };
+        let summary = output.summary.clone();
+        let tolerance = summary.tolerance;
+        let unit = tolerance.unit;
+        let annotations = self.annotations.as_ref();
+        let full_range = experimental_range(output);
+        let effective_range = self
+            .target_range
+            .or(full_range)
+            .unwrap_or((0.0, 1.0));
+        let mut peaks: Vec<PeakPoint> = Vec::new();
+        let mut error_points: Vec<ErrorPoint> = Vec::new();
+        let mut matched_errors: Vec<f64> = Vec::new();
+        let (lo, hi) = effective_range;
+        for (index, result) in output.results.iter().enumerate() {
+            if let Some(mz) = result.experimental_mz.filter(|value| value.is_finite() && *value > 0.0) {
+                peaks.push(PeakPoint {
+                    mz,
+                    matched: result.status == MatchStatus::Matched,
+                });
+            }
+            if result.status == MatchStatus::Matched {
+                if let (Some(mz), Some(error), Some(db_mz)) = (
+                    result.experimental_mz,
+                    result.error_in(unit),
+                    result.db_mz,
+                ) {
+                    error_points.push(ErrorPoint {
+                        mz,
+                        error,
+                        db_mz,
+                        row_index: index,
+                    });
+                    if mz >= lo && mz <= hi {
+                        matched_errors.push(error);
+                    }
+                }
+            }
+        }
+        let mut range_all = 0usize;
+        let mut range_matched = 0usize;
+        let mut range_classes: BTreeSet<usize> = BTreeSet::new();
+        let mut range_adducts: BTreeMap<String, usize> = BTreeMap::new();
+        for result in &output.results {
+            let Some(mz) = result.experimental_mz else {
+                continue;
+            };
+            if !mz.is_finite() || mz < lo || mz > hi {
+                continue;
+            }
+            range_all += 1;
+            if result.status != MatchStatus::Matched {
+                continue;
+            }
+            range_matched += 1;
+            if let Some(annotations) = annotations {
+                if let Some(db_row) = result.db_row {
+                    if let Some(info) = annotations
+                        .classification
+                        .rows
+                        .get(db_row)
+                        .and_then(|item| item.as_ref())
+                    {
+                        range_classes.insert(info.class_index);
+                    }
+                    if let Some(recommendation) = annotations
+                        .adduct_by_db_row
+                        .get(db_row)
+                        .and_then(|item| item.as_ref())
+                    {
+                        *range_adducts
+                            .entry(recommendation.recommended.clone())
+                            .or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        let top_adduct = range_adducts
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+            .map(|(name, count)| (name.clone(), *count));
+
+        let mut min_text = self.target_min_text.clone();
+        let mut max_text = self.target_max_text.clone();
+        let mut apply_range = false;
+        let mut reset_full = false;
+        let mut use_matched_range = false;
+        let mut zoom_range: Option<(f64, f64)> = None;
+        let mut clicked_point: Option<usize> = None;
+        let mut clicked_adduct: Option<String> = None;
+
+        // Target range controls.
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("目标 m/z 范围").size(13.5).strong().color(TEXT));
+                ui.label(RichText::new("下限").size(12.5).color(MUTED));
+                ui.add(
+                    TextEdit::singleline(&mut min_text)
+                        .id(Id::new("range_min_input"))
+                        .desired_width(104.0)
+                        .font(FontId::new(13.5, FontFamily::Monospace)),
+                );
+                ui.label(RichText::new("～ 上限").size(12.5).color(MUTED));
+                ui.add(
+                    TextEdit::singleline(&mut max_text)
+                        .id(Id::new("range_max_input"))
+                        .desired_width(104.0)
+                        .font(FontId::new(13.5, FontFamily::Monospace)),
+                );
+                if secondary_button(ui, "应用范围", 86.0, 32.0).clicked() {
+                    apply_range = true;
+                }
+                if chip_button(ui, "全部实验范围").clicked() {
+                    reset_full = true;
+                }
+                if chip_button(ui, "已匹配峰范围").clicked() {
+                    use_matched_range = true;
+                }
+            });
+            if let Some(error) = self.range_error.as_ref() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("!  {error}")).size(12.0).color(RED));
+            }
+            ui.label(
+                RichText::new("点击范围曲线上的柱可放大到该 m/z 区间；点击误差散点可跳转到结果表并查看详情；点击加合态条形可按该加合态筛选。")
+                    .size(11.5)
+                    .color(MUTED),
+            );
+        });
+        self.target_min_text = min_text.clone();
+        self.target_max_text = max_text.clone();
+        ui.add_space(10.0);
+
+        // Target-range metrics.
+        let hit_rate = if range_all > 0 {
+            range_matched as f64 / range_all as f64 * 100.0
+        } else {
+            0.0
+        };
+        ui.columns(4, |cols| {
+            text_metric_card(
+                &mut cols[0],
+                "范围内实验序列",
+                &range_all.to_string(),
+                "含未匹配峰",
+                BLUE,
+                BLUE_SOFT,
+            );
+            text_metric_card(
+                &mut cols[1],
+                "范围内已匹配",
+                &range_matched.to_string(),
+                &format!("命中率 {:.1}%", hit_rate),
+                GREEN,
+                GREEN_SOFT,
+            );
+            text_metric_card(
+                &mut cols[2],
+                "范围内分子量类别",
+                &range_classes.len().to_string(),
+                "按阈值归并",
+                ACCENT_DARK,
+                ACCENT_SOFT,
+            );
+            let (adduct_text, adduct_hint) = match &top_adduct {
+                Some((name, count)) => (name.as_str(), format!("首选 {} 条", count)),
+                None => ("—", "暂无已匹配".to_string()),
+            };
+            text_metric_card(
+                &mut cols[3],
+                "主要加合态",
+                adduct_text,
+                &adduct_hint,
+                AMBER,
+                AMBER_SOFT,
+            );
+        });
+        ui.add_space(10.0);
+
+        // Range curve.
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("质量范围分布曲线").size(15.0).strong().color(TEXT));
+            ui.label(
+                RichText::new(format!(
+                    "目标范围 {:.4} – {:.4} m/z：{} 个实验峰，其中 {} 个已匹配；曲线按 m/z 等宽分箱统计。",
+                    lo, hi, range_all, range_matched
+                ))
+                .size(12.0)
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            let curve = charts::draw_range_curve(ui, &peaks, effective_range, 232.0);
+            if let Some((a, b)) = curve.clicked_range {
+                zoom_range = Some((a, b));
+            }
+        });
+        ui.add_space(10.0);
+
+        // Error scatter + histogram.
+        ui.columns(2, |cols| {
+            card_frame().show(&mut cols[0], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("质量误差散点图").size(15.0).strong().color(TEXT));
+                ui.label(
+                    RichText::new(format!(
+                        "纵轴为误差（{}），绿色带为当前容差 [{}, {}] {}。",
+                        unit.label(),
+                        format_input(tolerance.lower, false),
+                        format_input(tolerance.upper, true),
+                        unit.label()
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                clicked_point = charts::draw_error_scatter(
+                    ui,
+                    &error_points,
+                    effective_range,
+                    tolerance,
+                    236.0,
+                );
+            });
+            card_frame().show(&mut cols[1], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("质量误差分布直方图").size(15.0).strong().color(TEXT));
+                ui.label(
+                    RichText::new(format!(
+                        "目标范围内 {} 个已匹配峰的误差分布（{}），虚线为容差边界。",
+                        matched_errors.len(),
+                        unit.label()
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                charts::draw_error_histogram(ui, &matched_errors, tolerance, 236.0);
+            });
+        });
+        ui.add_space(10.0);
+
+        // Adduct probability bars.
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("各加合态概率可能性").size(15.0).strong().color(TEXT));
+                if let Some(annotations) = annotations {
+                    pill(
+                        ui,
+                        &format!(
+                            "已注释 {}/{} 条匹配",
+                            annotations.aggregates.annotated_matches,
+                            annotations.aggregates.total_matches
+                        ),
+                        GREEN,
+                        GREEN_SOFT,
+                    );
+                }
+            });
+            ui.label(
+                RichText::new("概率份额 = 各匹配峰在该加合态上的启发式概率之和占全部候选概率的比例；先验常见度与高斯误差似然（σ=5 ppm，数据库标注加权 1.5×）加权，非实验验证。")
+                    .size(11.5)
+                    .color(MUTED),
+            );
+            ui.add_space(4.0);
+            match annotations {
+                Some(annotations) if annotations.aggregates.annotated_matches > 0 => {
+                    let shown: Vec<_> = annotations
+                        .aggregates
+                        .items
+                        .iter()
+                        .filter(|item| item.probability_share > 0.0 || item.top1_count > 0)
+                        .cloned()
+                        .collect();
+                    clicked_adduct = charts::draw_adduct_bars(ui, &shown);
+                    if annotations.aggregates.unannotated_matches > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "另有 {} 条匹配峰缺少有效分子式，未纳入加合态概率统计。",
+                                annotations.aggregates.unannotated_matches
+                            ))
+                            .size(11.5)
+                            .color(AMBER),
+                        );
+                    }
+                }
+                _ => {
+                    ui.label(
+                        RichText::new("没有可用的加合态概率：匹配峰对应的数据库记录缺少有效分子式，或尚未完成注释。")
+                            .size(12.5)
+                            .color(AMBER),
+                    );
+                }
+            }
+        });
+
+        // Apply range actions.
+        if reset_full {
+            match full_range {
+                Some(range) => {
+                    self.target_range = Some(range);
+                    self.target_min_text = format!("{:.4}", range.0);
+                    self.target_max_text = format!("{:.4}", range.1);
+                    self.range_error = None;
+                }
+                None => self.range_error = Some("实验数据中没有有效 m/z".into()),
+            }
+        } else if use_matched_range {
+            let matched_range = matched_experimental_range(output);
+            match matched_range {
+                Some(range) => {
+                    self.target_range = Some(range);
+                    self.target_min_text = format!("{:.4}", range.0);
+                    self.target_max_text = format!("{:.4}", range.1);
+                    self.range_error = None;
+                }
+                None => self.range_error = Some("没有已匹配的实验峰".into()),
+            }
+        } else if let Some((a, b)) = zoom_range {
+            let (clamped_lo, clamped_hi) = match full_range {
+                Some((full_lo, full_hi)) => (a.max(full_lo), b.min(full_hi)),
+                None => (a, b),
+            };
+            if clamped_hi > clamped_lo {
+                self.target_range = Some((clamped_lo, clamped_hi));
+                self.target_min_text = format!("{:.4}", clamped_lo);
+                self.target_max_text = format!("{:.4}", clamped_hi);
+                self.range_error = None;
+            }
+        } else if apply_range {
+            match (parse_input(&min_text), parse_input(&max_text)) {
+                (Some(a), Some(b)) if a.is_finite() && b.is_finite() && b > a => {
+                    self.target_range = Some((a, b));
+                    self.target_min_text = min_text;
+                    self.target_max_text = max_text;
+                    self.range_error = None;
+                }
+                _ => {
+                    self.target_min_text = min_text;
+                    self.target_max_text = max_text;
+                    self.range_error = Some("请输入有效的目标范围：下限和上限为数字，且上限必须大于下限".into());
+                }
+            }
+        }
+
+        if let Some(index) = clicked_point {
+            self.selected_row = Some(index);
+            self.result_tab = ResultTab::Table;
+            self.notice = Some(Notice::info(format!(
+                "已选中实验第 {} 条记录，结果表已定位并显示该行的加合态与分类详情。",
+                index + 1
+            )));
+        }
+        if let Some(adduct) = clicked_adduct {
+            self.adduct_filter = Some(adduct.clone());
+            self.class_filter = None;
+            self.filter = Filter::All;
+            self.range_filter_enabled = false;
+            self.selected_row = None;
+            self.result_tab = ResultTab::Table;
+            self.notice = Some(Notice::info(format!(
+                "已按推荐加合态「{adduct}」筛选结果表；可在筛选栏清除加合态筛选。"
+            )));
+        }
+    }
+
+    fn classes_tab(&mut self, ui: &mut Ui) {
+        let Some(annotations) = self.annotations.as_ref() else {
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("尚未计算分子量分类：请先完成匹配，并确认数据库分子式或加合态字段已对齐。")
+                        .size(13.0)
+                        .color(AMBER),
+                );
+            });
+            return;
+        };
+        let classification = &annotations.classification;
+        let mut threshold_text = self.mw_threshold_text.clone();
+        let mut apply_threshold = false;
+        let selected_class = self.selected_class;
+        let mut clicked_class: Option<usize> = None;
+        let mut filter_by_class = false;
+        let mut member_rows: Vec<usize> = Vec::new();
+        if let Some(index) = selected_class {
+            for (row_index, info) in classification.rows.iter().enumerate() {
+                if info.as_ref().is_some_and(|item| item.class_index == index) {
+                    member_rows.push(row_index);
+                }
+            }
+        }
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                step_badge(ui, "04", ACCENT, ACCENT_SOFT);
+                ui.label(RichText::new("分子量分类阈值").size(15.0).strong().color(TEXT));
+                ui.label(RichText::new("阈值 (Da)").size(12.5).color(MUTED));
+                ui.add(
+                    TextEdit::singleline(&mut threshold_text)
+                        .id(Id::new("mw_threshold_input"))
+                        .desired_width(96.0)
+                        .font(FontId::new(14.0, FontFamily::Monospace)),
+                );
+                if secondary_button(ui, "重新分类", 86.0, 32.0).clicked() {
+                    apply_threshold = true;
+                }
+                ui.label(RichText::new("快捷阈值").size(12.0).color(MUTED));
+                for preset in [0.0001_f64, 0.001, 0.01, 0.1, 1.0] {
+                    if chip_button(ui, &format!("{} Da", trim_float(preset))).clicked() {
+                        threshold_text = trim_float(preset);
+                        apply_threshold = true;
+                    }
+                }
+            });
+            if let Some(error) = self.mw_threshold_error.as_ref() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("!  {error}")).size(12.0).color(RED));
+            }
+            ui.label(
+                RichText::new("判定规则：按中性单同位素质量升序；每类以最小质量为锚点，后续记录与锚点差值 ≤ 阈值即归入同一类（相同或相近分子量归为一类）。")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+        });
+        self.mw_threshold_text = threshold_text.clone();
+        ui.add_space(10.0);
+
+        let largest = classification
+            .classes
+            .iter()
+            .map(|class| class.member_count)
+            .max()
+            .unwrap_or(0);
+        ui.columns(4, |cols| {
+            metric_card(
+                &mut cols[0],
+                "已分类记录",
+                classification.classified,
+                "数据库行",
+                BLUE,
+                BLUE_SOFT,
+            );
+            metric_card(
+                &mut cols[1],
+                "分子量类别",
+                classification.classes.len(),
+                "按当前阈值",
+                ACCENT_DARK,
+                ACCENT_SOFT,
+            );
+            metric_card(
+                &mut cols[2],
+                "最大类别成员",
+                largest,
+                "条数据库记录",
+                GREEN,
+                GREEN_SOFT,
+            );
+            metric_card(
+                &mut cols[3],
+                "无法分类",
+                classification.unclassified,
+                "缺少分子式与可反推加合态",
+                AMBER,
+                AMBER_SOFT,
+            );
+        });
+        ui.add_space(10.0);
+
+        // Sort classes by member count for the summary table.
+        let mut order: Vec<usize> = (0..classification.classes.len()).collect();
+        order.sort_by(|a, b| {
+            classification.classes[*b]
+                .member_count
+                .cmp(&classification.classes[*a].member_count)
+                .then_with(|| {
+                    classification.classes[*a]
+                        .representative_mass
+                        .partial_cmp(&classification.classes[*b].representative_mass)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        let display_count = order.len().min(30);
+        let db_table = self.database.as_ref().map(|loaded| &loaded.table);
+        let db_columns = self
+            .database
+            .as_ref()
+            .and_then(|loaded| loaded.alignment.as_ref())
+            .map(|alignment| {
+                (
+                    alignment.column(DbField::Formula),
+                    alignment.column(DbField::Adduct),
+                    alignment.column(DbField::Mz),
+                    alignment.column(DbField::Name),
+                )
+            });
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("分子量类别一览").size(15.0).strong().color(TEXT));
+                ui.label(
+                    RichText::new(format!(
+                        "按成员数排序，显示前 {} 个（共 {} 类）；点击任意行查看成员与分类依据。",
+                        display_count,
+                        order.len()
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
+            });
+            ui.add_space(4.0);
+            if order.is_empty() {
+                ui.label(RichText::new("没有可分类的数据库记录。").size(12.5).color(AMBER));
+                return;
+            }
+            ui.push_id("classes_overview", |ui| {
+            TableBuilder::new(ui)
+                .id_salt("classes_table")
+                .striped(true)
+                .resizable(true)
+                .sense(Sense::click())
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .min_scrolled_height(120.0)
+                .max_scroll_height(300.0)
+                .column(Column::exact(82.0))
+                .column(Column::initial(118.0).at_least(90.0))
+                .column(Column::initial(150.0).at_least(100.0))
+                .column(Column::initial(104.0).at_least(88.0))
+                .column(Column::initial(64.0).at_least(56.0))
+                .column(Column::initial(136.0).at_least(100.0))
+                .column(Column::remainder().at_least(180.0))
+                .header(32.0, |mut header| {
+                    for title in [
+                        "类别",
+                        "代表分子式",
+                        "代表化合物",
+                        "中性质量 (Da)",
+                        "成员数",
+                        "质量范围 (Da)",
+                        "分类依据",
+                    ] {
+                        header.col(|ui| {
+                            ui.label(RichText::new(title).size(12.0).strong().color(MUTED));
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(32.0, display_count, |mut row| {
+                        let class_index = order[row.index()];
+                        let class = &classification.classes[class_index];
+                        row.set_selected(selected_class == Some(class_index));
+                        row.col(|ui| {
+                            ui.label(
+                                RichText::new(&class.label)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(ACCENT_DARK),
+                            );
+                        });
+                        row.col(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    class
+                                        .representative_formula
+                                        .as_deref()
+                                        .unwrap_or("—"),
+                                )
+                                .size(12.0)
+                                .color(TEXT),
+                            );
+                        });
+                        row.col(|ui| {
+                            let name = class
+                                .representative_name
+                                .as_deref()
+                                .map(|value| truncate(value, 22))
+                                .unwrap_or_else(|| "—".into());
+                            ui.add(Label::new(RichText::new(name).size(12.0).color(TEXT)).truncate());
+                        });
+                        row.col(|ui| {
+                            ui.label(
+                                RichText::new(format!("{:.4}", class.representative_mass))
+                                    .size(12.0)
+                                    .color(TEXT),
+                            );
+                        });
+                        row.col(|ui| {
+                            ui.label(
+                                RichText::new(class.member_count.to_string())
+                                    .size(12.0)
+                                    .strong()
+                                    .color(BLUE),
+                            );
+                        });
+                        row.col(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{:.4} – {:.4}",
+                                    class.min_mass, class.max_mass
+                                ))
+                                .size(11.5)
+                                .color(TEXT),
+                            );
+                        });
+                        row.col(|ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(truncate(&class.basis, 60))
+                                        .size(11.5)
+                                        .color(MUTED),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&class.basis);
+                        });
+                        if row.response().clicked() {
+                            clicked_class = Some(class_index);
+                        }
+                    });
+                });
+            });
+        });
+
+        if let Some(class_index) = selected_class {
+            if let Some(class) = classification.classes.get(class_index) {
+                ui.add_space(10.0);
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("类别 {} 详情", class.label))
+                                .size(15.0)
+                                .strong()
+                                .color(TEXT),
+                        );
+                        pill(
+                            ui,
+                            &format!("代表质量 {:.4} Da", class.representative_mass),
+                            ACCENT_DARK,
+                            ACCENT_SOFT,
+                        );
+                        pill(
+                            ui,
+                            &format!("{} 条记录 · {} 个分子式", class.member_count, class.unique_formula_count),
+                            BLUE,
+                            BLUE_SOFT,
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if soft_button(ui, "按此类别筛选结果表", 146.0, 28.0).clicked() {
+                                filter_by_class = true;
+                            }
+                        });
+                    });
+                    ui.add(
+                        Label::new(
+                            RichText::new(&class.basis)
+                                .size(12.0)
+                                .color(MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    if let Some(table) = db_table {
+                        let (formula_col, adduct_col, mz_col, name_col) = db_columns
+                            .unwrap_or((None, None, None, None));
+                        let show_count = member_rows.len().min(80);
+                        ui.push_id("class_members", |ui| {
+                        TableBuilder::new(ui)
+                            .id_salt("class_members_table")
+                            .striped(true)
+                            .resizable(true)
+                            .cell_layout(Layout::left_to_right(Align::Center))
+                            .min_scrolled_height(100.0)
+                            .max_scroll_height(260.0)
+                            .column(Column::exact(78.0))
+                            .column(Column::initial(116.0).at_least(90.0))
+                            .column(Column::initial(72.0).at_least(60.0))
+                            .column(Column::initial(104.0).at_least(86.0))
+                            .column(Column::initial(104.0).at_least(86.0))
+                            .column(Column::initial(90.0).at_least(74.0))
+                            .column(Column::remainder().at_least(150.0))
+                            .header(30.0, |mut header| {
+                                for title in [
+                                    "数据库行号",
+                                    "分子式",
+                                    "加合态",
+                                    "数据库 m/z",
+                                    "中性质量 (Da)",
+                                    "与锚点差 (Da)",
+                                    "化合物名称",
+                                ] {
+                                    header.col(|ui| {
+                                        ui.label(RichText::new(title).size(11.5).strong().color(MUTED));
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(30.0, show_count, |mut row| {
+                                    let db_row = member_rows[row.index()];
+                                    let Some(db_data) = table.rows.get(db_row) else {
+                                        return;
+                                    };
+                                    let info = classification.rows[db_row].as_ref();
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}", db_row + 1))
+                                                .size(11.5)
+                                                .color(MUTED),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        let text = formula_col
+                                            .and_then(|col| db_data.get(col))
+                                            .map(|value| truncate(value, 20))
+                                            .unwrap_or_else(|| "—".into());
+                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                    });
+                                    row.col(|ui| {
+                                        let text = adduct_col
+                                            .and_then(|col| db_data.get(col))
+                                            .map(|value| value.trim())
+                                            .filter(|value| !value.is_empty())
+                                            .unwrap_or("—");
+                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                    });
+                                    row.col(|ui| {
+                                        let text = mz_col
+                                            .and_then(|col| db_data.get(col))
+                                            .map(|value| value.trim())
+                                            .unwrap_or("—");
+                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                    });
+                                    row.col(|ui| {
+                                        let text = info
+                                            .map(|item| format!("{:.4}", item.neutral_mass))
+                                            .unwrap_or_else(|| "—".into());
+                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                    });
+                                    row.col(|ui| {
+                                        let text = info
+                                            .map(|item| format!("{:+.4}", item.delta_to_anchor))
+                                            .unwrap_or_else(|| "—".into());
+                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                    });
+                                    row.col(|ui| {
+                                        let text = name_col
+                                            .and_then(|col| db_data.get(col))
+                                            .map(|value| {
+                                                truncate(
+                                                    value.split(',').next().unwrap_or(value).trim(),
+                                                    34,
+                                                )
+                                            })
+                                            .filter(|value| !value.is_empty())
+                                            .unwrap_or_else(|| "—".into());
+                                        ui.add(
+                                            Label::new(RichText::new(text).size(11.5).color(TEXT))
+                                                .truncate(),
+                                        );
+                                    });
+                                });
+                            });
+                        });
+                        if member_rows.len() > show_count {
+                            ui.label(
+                                RichText::new(format!(
+                                    "仅显示前 {} 条成员，共 {} 条；完整记录可在结果表或导出文件中查看。",
+                                    show_count,
+                                    member_rows.len()
+                                ))
+                                .size(11.5)
+                                .color(MUTED),
+                            );
+                        }
+                    }
+                });
+            }
+        }
+
+        if apply_threshold {
+            self.mw_threshold_text = threshold_text;
+            self.reclassify();
+            self.selected_class = None;
+        } else if let Some(index) = clicked_class {
+            self.selected_class = Some(index);
+        } else {
+            self.selected_class = selected_class;
+        }
+        if filter_by_class {
+            if let Some(index) = self.selected_class {
+                self.class_filter = Some(index);
+                self.adduct_filter = None;
+                self.filter = Filter::All;
+                self.range_filter_enabled = false;
+                self.selected_row = None;
+                self.result_tab = ResultTab::Table;
+                self.notice = Some(Notice::info(format!(
+                    "已按分子量类别 MW-{:04} 筛选结果表。",
+                    index + 1
+                )));
+            }
+        }
     }
 
     fn detail_section(&mut self, ui: &mut Ui) {
@@ -853,14 +2261,202 @@ impl PeakMatcherApp {
                 MatchStatus::Matched => {
                     let db_row = result.db_row.expect("matched row has db_row");
                     let db_table = &database.table;
+                    let unit = output.summary.tolerance.unit;
+                    let annotations = self.annotations.as_ref();
                     ui.horizontal_wrapped(|ui| {
                         mini_metric(ui, "实验 m/z", &format!("{:.5}", result.experimental_mz.unwrap_or(0.0)), BLUE, BLUE_SOFT);
                         mini_metric(ui, "数据库 m/z", &format!("{:.5}", result.db_mz.unwrap_or(0.0)), ACCENT_DARK, ACCENT_SOFT);
                         mini_metric(ui, "差值 (Da)", &format!("{:+.8}", result.diff_da.unwrap_or(0.0)), TEXT, Color32::from_rgb(238, 243, 247));
                         mini_metric(ui, "差值 (ppm)", &format_ppm(result.diff_ppm.unwrap_or(0.0)), GREEN, GREEN_SOFT);
-                        mini_metric(ui, "|差值| (ppm)", &format!("{:.4}", result.abs_diff_ppm.unwrap_or(0.0)), GREEN, GREEN_SOFT);
+                        mini_metric(
+                            ui,
+                            &format!("|差值| ({})", unit.label()),
+                            &format!("{:.5}", result.abs_error_in(unit).unwrap_or(0.0)),
+                            GREEN,
+                            GREEN_SOFT,
+                        );
                         mini_metric(ui, "数据库行号", &format!("{}", db_row + 1), AMBER, AMBER_SOFT);
                     });
+                    ui.add_space(10.0);
+
+                    // Adduct recommendation and candidate probabilities.
+                    let recommendation = annotations
+                        .and_then(|item| item.adduct_by_db_row.get(db_row))
+                        .and_then(|item| item.as_ref());
+                    let adduct_error = annotations
+                        .and_then(|item| item.adduct_error_by_db_row.get(db_row))
+                        .and_then(|item| item.as_ref());
+                    Frame::default()
+                        .fill(Color32::from_rgb(247, 251, 251))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(208, 232, 228)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("加合态推荐").size(14.0).strong().color(TEXT));
+                                ui.label(
+                                    RichText::new("由数据库分子式自动计算常见加合态，并结合当前实验 m/z 与容差评分")
+                                        .size(11.5)
+                                        .color(MUTED),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            if let Some(rec) = recommendation {
+                                ui.horizontal_wrapped(|ui| {
+                                    mini_metric(
+                                        ui,
+                                        "推荐加合态",
+                                        &format!("{}（{}）", rec.recommended, rec.ion_display),
+                                        ACCENT_DARK,
+                                        ACCENT_SOFT,
+                                    );
+                                    mini_metric(
+                                        ui,
+                                        "概率",
+                                        &format!("{:.1}%", rec.probability),
+                                        GREEN,
+                                        GREEN_SOFT,
+                                    );
+                                    mini_metric(
+                                        ui,
+                                        "理论 m/z",
+                                        &format!("{:.6}", rec.theoretical_mz),
+                                        BLUE,
+                                        BLUE_SOFT,
+                                    );
+                                    mini_metric(
+                                        ui,
+                                        "误差",
+                                        &format!("{:+.4} ppm / {:+.6} Da", rec.error_ppm, rec.error_da),
+                                        if rec.within_tolerance { GREEN } else { AMBER },
+                                        if rec.within_tolerance { GREEN_SOFT } else { AMBER_SOFT },
+                                    );
+                                    match rec.recorded_agrees {
+                                        Some(true) => pill(ui, "与数据库标注一致", GREEN, GREEN_SOFT),
+                                        Some(false) => pill(ui, "与数据库标注不一致", AMBER, AMBER_SOFT),
+                                        None => {
+                                            if rec.recorded_adduct.is_some() {
+                                                pill(ui, "数据库加合态未识别", AMBER, AMBER_SOFT);
+                                            } else {
+                                                pill(ui, "数据库未标注", MUTED, Color32::from_rgb(238, 243, 247));
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&rec.basis)
+                                            .size(12.0)
+                                            .color(TEXT),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("各加合态概率（按概率降序；* 为数据库原始标注）")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(MUTED),
+                                );
+                                ui.add_space(2.0);
+                                charts::draw_candidate_rows(ui, &rec.candidates);
+                            } else {
+                                let reason = adduct_error
+                                    .map(String::as_str)
+                                    .unwrap_or("缺少分子式或注释尚未计算");
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(format!(
+                                            "无法计算常见加合态：{reason}。请在数据库 CSV 中提供有效的 formula 列并在「字段对齐」中确认映射。"
+                                        ))
+                                        .size(12.5)
+                                        .color(AMBER),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                    ui.add_space(8.0);
+
+                    // Molecular-weight classification.
+                    let class_info = annotations
+                        .and_then(|item| item.classification.rows.get(db_row))
+                        .and_then(|item| item.as_ref());
+                    Frame::default()
+                        .fill(Color32::from_rgb(247, 249, 253))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(212, 224, 240)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new("分子量分类").size(14.0).strong().color(TEXT));
+                            ui.add_space(4.0);
+                            if let Some(info) = class_info {
+                                let class = annotations
+                                    .and_then(|item| item.classification.classes.get(info.class_index));
+                                ui.horizontal_wrapped(|ui| {
+                                    mini_metric(ui, "分子量类别", &info.class_label, BLUE, BLUE_SOFT);
+                                    mini_metric(
+                                        ui,
+                                        "中性分子量",
+                                        &format!("{:.4} Da", info.neutral_mass),
+                                        ACCENT_DARK,
+                                        ACCENT_SOFT,
+                                    );
+                                    mini_metric(
+                                        ui,
+                                        "与类别代表差",
+                                        &format!("{:+.4} Da", info.delta_to_anchor),
+                                        TEXT,
+                                        Color32::from_rgb(238, 243, 247),
+                                    );
+                                    mini_metric(ui, "质量来源", info.mass_source, MUTED, Color32::from_rgb(238, 243, 247));
+                                    if let Some(class) = class {
+                                        mini_metric(
+                                            ui,
+                                            "同类记录",
+                                            &format!("{} 条", class.member_count),
+                                            BLUE,
+                                            BLUE_SOFT,
+                                        );
+                                        mini_metric(
+                                            ui,
+                                            "类别质量范围",
+                                            &format!("{:.4} – {:.4} Da", class.min_mass, class.max_mass),
+                                            BLUE,
+                                            BLUE_SOFT,
+                                        );
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.add(
+                                    Label::new(RichText::new(&info.basis).size(12.0).color(TEXT)).wrap(),
+                                );
+                                if let Some(class) = class {
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(format!("类别依据：{}", class.basis))
+                                                .size(11.5)
+                                                .color(MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            } else {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new("无法分类：缺少有效分子式，且无法由数据库 m/z 与标注加合态反推中性质量。")
+                                            .size(12.5)
+                                            .color(AMBER),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(6.0);
@@ -912,9 +2508,10 @@ impl PeakMatcherApp {
                             ui.set_width(ui.available_width());
                             ui.label(
                                 RichText::new(format!(
-                                    "未匹配：在 [{}, {}] ppm 范围内没有找到数据库记录。",
-                                    format_input(output.summary.tolerance.lower_ppm, false),
-                                    format_input(output.summary.tolerance.upper_ppm, true)
+                                    "未匹配：在 [{}, {}] {} 范围内没有找到数据库记录。",
+                                    format_input(output.summary.tolerance.lower, false),
+                                    format_input(output.summary.tolerance.upper, true),
+                                    output.summary.tolerance.unit.label()
                                 ))
                                 .size(13.0)
                                 .color(AMBER),
@@ -969,6 +2566,7 @@ impl PeakMatcherApp {
         );
 
         let mut action = 0u8; // 1 = confirm, 2 = cancel
+        let mut new_unit: Option<ErrorUnit> = None;
         if let Some(dialog) = self.tolerance_dialog.as_mut() {
             if dialog.focus_lower {
                 ctx.memory_mut(|memory| memory.request_focus(Id::new("tol_lower_input")));
@@ -1003,7 +2601,7 @@ impl PeakMatcherApp {
                     ui.horizontal(|ui| {
                         step_badge(ui, "03", ACCENT, ACCENT_SOFT);
                         ui.label(
-                            RichText::new("设置匹配容差")
+                            RichText::new("设置匹配容差与误差单位")
                                 .size(21.0)
                                 .strong()
                                 .color(TEXT),
@@ -1022,10 +2620,35 @@ impl PeakMatcherApp {
                         });
                     });
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("为每条实验 m/z 设置允许的相对误差范围，单位 ppm（百万分之一）。")
-                            .size(13.0)
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("误差单位").size(13.0).strong().color(TEXT));
+                        for candidate in [ErrorUnit::Ppm, ErrorUnit::Da] {
+                            if unit_chip(ui, candidate.label(), dialog.unit == candidate).clicked()
+                                && dialog.unit != candidate
+                            {
+                                new_unit = Some(candidate);
+                            }
+                        }
+                        ui.label(
+                            RichText::new(match dialog.unit {
+                                ErrorUnit::Ppm => "相对误差，适合跨质量范围统一容差",
+                                ErrorUnit::Da => "绝对误差，适合固定质量窗口（如 ±0.001 Da）",
+                            })
+                            .size(12.0)
                             .color(MUTED),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "为每条实验 m/z 设置允许的{}误差范围；切换单位后会载入该单位的常用默认范围。",
+                            match dialog.unit {
+                                ErrorUnit::Ppm => "相对（ppm）",
+                                ErrorUnit::Da => "绝对（Da）",
+                            }
+                        ))
+                        .size(13.0)
+                        .color(MUTED),
                     );
                     ui.add_space(10.0);
 
@@ -1036,46 +2659,77 @@ impl PeakMatcherApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("差值(ppm) = (实验 m/z − 数据库 mz) ÷ 数据库 mz × 1,000,000")
+                                RichText::new(dialog.unit.formula())
                                     .size(12.5)
                                     .strong()
                                     .color(TEXT),
                             );
                             ui.label(
-                                RichText::new("负向 = 实验值比数据库小；正向 = 实验值比数据库大。边界值包含在内，匹配绝对误差最小者。")
+                                RichText::new("负向 = 实验值比数据库小；正向 = 实验值比数据库大。边界值包含在内，匹配当前单位下绝对误差最小者。")
                                     .size(12.0)
                                     .color(MUTED),
                             );
                         });
                     ui.add_space(12.0);
 
+                    let unit_label = dialog.unit.label();
+                    let (lower_hint, upper_hint, lower_helper, upper_helper) = match dialog.unit {
+                        ErrorUnit::Ppm => (
+                            "-10",
+                            "+10",
+                            "例如 -10：允许实验值最多偏小 10 ppm".to_string(),
+                            "例如 +10：允许实验值最多偏大 10 ppm".to_string(),
+                        ),
+                        ErrorUnit::Da => (
+                            "-0.01",
+                            "+0.01",
+                            "例如 -0.01：允许实验值最多偏小 0.01 Da".to_string(),
+                            "例如 +0.01：允许实验值最多偏大 0.01 Da".to_string(),
+                        ),
+                    };
                     ui.columns(2, |cols| {
                         input_block(
                             &mut cols[0],
-                            "负向允许偏差（≤ 0）",
+                            &format!("负向允许偏差（≤ 0，{unit_label}）"),
                             &mut dialog.lower_text,
                             "tol_lower_input",
-                            "-10",
-                            "例如 -10：允许实验值最多偏小 10 ppm",
+                            lower_hint,
+                            &lower_helper,
+                            unit_label,
                         );
                         input_block(
                             &mut cols[1],
-                            "正向允许偏差（≥ 0）",
+                            &format!("正向允许偏差（≥ 0，{unit_label}）"),
                             &mut dialog.upper_text,
                             "tol_upper_input",
-                            "+10",
-                            "例如 +10：允许实验值最多偏大 10 ppm",
+                            upper_hint,
+                            &upper_helper,
+                            unit_label,
                         );
                     });
                     ui.add_space(10.0);
 
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("快捷预设").size(12.5).color(MUTED));
-                        for preset in [5i64, 10, 20, 50, 100] {
-                            if chip_button(ui, &format!("±{} ppm", preset)).clicked() {
-                                dialog.lower_text = format!("-{preset}");
-                                dialog.upper_text = format!("+{preset}");
-                                dialog.error = None;
+                        match dialog.unit {
+                            ErrorUnit::Ppm => {
+                                for preset in [5i64, 10, 20, 50, 100] {
+                                    if chip_button(ui, &format!("±{} ppm", preset)).clicked() {
+                                        dialog.lower_text = format!("-{preset}");
+                                        dialog.upper_text = format!("+{preset}");
+                                        dialog.error = None;
+                                    }
+                                }
+                            }
+                            ErrorUnit::Da => {
+                                for preset in [0.001_f64, 0.002, 0.005, 0.01, 0.02, 0.05] {
+                                    let text = trim_float(preset);
+                                    if chip_button(ui, &format!("±{} Da", text)).clicked() {
+                                        dialog.lower_text = format!("-{text}");
+                                        dialog.upper_text = format!("+{text}");
+                                        dialog.error = None;
+                                    }
+                                }
                             }
                         }
                     });
@@ -1113,6 +2767,15 @@ impl PeakMatcherApp {
                     });
                 });
 
+            if let Some(unit) = new_unit {
+                let (lower, upper) = default_bounds_for_unit(unit);
+                dialog.unit = unit;
+                dialog.lower_text = format_input(lower, false);
+                dialog.upper_text = format_input(upper, true);
+                dialog.error = None;
+                dialog.focus_lower = true;
+            }
+
             if ui_key_pressed(ctx, egui::Key::Enter) {
                 action = 1;
             }
@@ -1127,11 +2790,256 @@ impl PeakMatcherApp {
             self.tolerance_dialog = None;
         }
     }
+
+    fn show_alignment_window(&mut self, ctx: &Context) {
+        if self.alignment_dialog.is_none() {
+            return;
+        }
+        ctx.layer_painter(egui::LayerId::new(
+            Order::Middle,
+            Id::new("alignment_backdrop"),
+        ))
+        .rect_filled(
+            ctx.screen_rect(),
+            CornerRadius::ZERO,
+            Color32::from_black_alpha(80),
+        );
+        let Some(database) = self.database.as_ref() else {
+            self.alignment_dialog = None;
+            return;
+        };
+        let headers = database.table.headers.clone();
+        let mut action = 0u8; // 1 = apply, 2 = cancel, 3 = reset auto
+
+        if let Some(dialog) = self.alignment_dialog.as_mut() {
+            egui::Window::new("数据库字段对齐")
+                .id(Id::new("alignment_window"))
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .movable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(760.0)
+                .min_width(760.0)
+                .max_width(760.0)
+                .order(Order::Foreground)
+                .frame(
+                    Frame::default()
+                        .fill(WHITE)
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::same(22))
+                        .shadow(Shadow {
+                            offset: [0, 8],
+                            blur: 28,
+                            spread: 0,
+                            color: Color32::from_rgba_unmultiplied(10, 25, 40, 70),
+                        }),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        step_badge(ui, "02", ACCENT, ACCENT_SOFT);
+                        ui.label(
+                            RichText::new("数据库字段对齐与重命名指引")
+                                .size(20.0)
+                                .strong()
+                                .color(TEXT),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("×").size(22.0).color(MUTED))
+                                        .frame(false),
+                                )
+                                .on_hover_text("取消")
+                                .clicked()
+                            {
+                                action = 2;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new("以当前导入的数据库 CSV 为基准，按列标题搜索并匹配规范字段。未找到时按提示重命名列标题后重新导入，或在右侧下拉框手动指定对应列。")
+                                .size(12.5)
+                                .color(MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+
+                    ScrollArea::vertical()
+                        .id_salt("alignment_scroll")
+                        .max_height(430.0)
+                        .show(ui, |ui| {
+                            for field in DbField::ALL {
+                                let current = dialog.alignment.field(field).clone();
+                                let is_needed = field.required() || field.needed();
+                                let fill = if current.column.is_some() {
+                                    WHITE
+                                } else if is_needed {
+                                    AMBER_SOFT
+                                } else {
+                                    Color32::from_rgb(247, 249, 251)
+                                };
+                                let stroke_color = if current.column.is_some() {
+                                    BORDER
+                                } else if is_needed {
+                                    Color32::from_rgb(240, 210, 160)
+                                } else {
+                                    BORDER
+                                };
+                                Frame::default()
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.0_f32, stroke_color))
+                                    .corner_radius(CornerRadius::same(9))
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            if field.required() {
+                                                pill(ui, "必需", RED, RED_SOFT);
+                                            } else if field.needed() {
+                                                pill(ui, "注释需要", AMBER, AMBER_SOFT);
+                                            } else {
+                                                pill(ui, "可选", MUTED, Color32::from_rgb(238, 243, 247));
+                                            }
+                                            ui.label(
+                                                RichText::new(field.label())
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(TEXT),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "规范 title：{}",
+                                                    field.canonical_title()
+                                                ))
+                                                .size(11.5)
+                                                .color(MUTED),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let mut choice = current.column;
+                                                let selected_text = match (current.column, current.title.as_deref()) {
+                                                    (Some(index), Some(title)) => format!(
+                                                        "{}（列 {}）",
+                                                        truncate(title, 26),
+                                                        index + 1
+                                                    ),
+                                                    _ => "未指定（未找到）".into(),
+                                                };
+                                                ComboBox::from_id_salt(format!("align_combo_{field:?}"))
+                                                    .selected_text(RichText::new(selected_text).size(12.0))
+                                                    .width(258.0)
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            &mut choice,
+                                                            None,
+                                                            "未指定（未找到）",
+                                                        );
+                                                        for (index, header) in headers.iter().enumerate() {
+                                                            ui.selectable_value(
+                                                                &mut choice,
+                                                                Some(index),
+                                                                format!(
+                                                                    "{}（列 {}）",
+                                                                    truncate(header, 28),
+                                                                    index + 1
+                                                                ),
+                                                            );
+                                                        }
+                                                    });
+                                                if choice != current.column {
+                                                    dialog.alignment.set_column(
+                                                        &database.table,
+                                                        field,
+                                                        choice,
+                                                    );
+                                                    dialog.error = None;
+                                                }
+                                            });
+                                        });
+                                        if current.column.is_none()
+                                            && (field.required()
+                                                || field.needed()
+                                                || field == DbField::Name)
+                                        {
+                                            ui.add_space(3.0);
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(field.rename_hint())
+                                                        .size(11.5)
+                                                        .color(if is_needed { AMBER } else { MUTED }),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                            }
+                        });
+
+                    if let Some(error) = dialog.error.as_ref() {
+                        ui.add_space(8.0);
+                        Frame::default()
+                            .fill(RED_SOFT)
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(235, 178, 178)))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(format!("!  {error}")).size(12.5).color(RED));
+                            });
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if primary_button(ui, "应用字段对齐", 148.0, 38.0, true).clicked() {
+                                action = 1;
+                            }
+                            if secondary_button(ui, "取消", 80.0, 38.0).clicked() {
+                                action = 2;
+                            }
+                            if soft_button(ui, "恢复自动对齐", 112.0, 34.0).clicked() {
+                                action = 3;
+                            }
+                            ui.label(
+                                RichText::new("仅更改注释字段时无需重新匹配；更改 m/z 列后需重新匹配")
+                                    .size(11.5)
+                                    .color(MUTED),
+                            );
+                        });
+                    });
+                });
+
+            if ui_key_pressed(ctx, egui::Key::Escape) {
+                action = 2;
+            }
+        }
+
+        match action {
+            1 => self.apply_alignment(),
+            2 => self.alignment_dialog = None,
+            3 => {
+                if let Some(dialog) = self.alignment_dialog.as_mut() {
+                    dialog.alignment = dialog.auto.clone();
+                    dialog.error = None;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl eframe::App for PeakMatcherApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        let modal_open = self.tolerance_dialog.is_some();
+        let tolerance_open = self.tolerance_dialog.is_some();
+        let alignment_open = self.alignment_dialog.is_some();
+        let modal_open = tolerance_open || alignment_open;
         egui::CentralPanel::default()
             .frame(Frame::default().fill(BG))
             .show(ctx, |ui| {
@@ -1150,8 +3058,11 @@ impl eframe::App for PeakMatcherApp {
                         });
                     });
             });
-        if modal_open {
+        if tolerance_open {
             self.show_tolerance_window(ctx);
+        }
+        if alignment_open {
+            self.show_alignment_window(ctx);
         }
     }
 }
@@ -1506,7 +3417,15 @@ fn mini_metric(ui: &mut Ui, label: &str, value: &str, fg: Color32, bg: Color32) 
         });
 }
 
-fn input_block(ui: &mut Ui, label: &str, value: &mut String, id: &str, hint: &str, helper: &str) {
+fn input_block(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    id: &str,
+    hint: &str,
+    helper: &str,
+    unit: &str,
+) {
     Frame::default()
         .fill(WHITE)
         .stroke(Stroke::new(1.0_f32, BORDER))
@@ -1532,7 +3451,7 @@ fn input_block(ui: &mut Ui, label: &str, value: &mut String, id: &str, hint: &st
                                 .desired_width(126.0),
                         )
                     });
-                ui.label(RichText::new("ppm").size(12.5).color(MUTED));
+                ui.label(RichText::new(unit).size(12.5).color(MUTED));
                 response.inner
             });
             ui.add_space(2.0);
@@ -1585,19 +3504,19 @@ fn empty_state(ui: &mut Ui) {
                     .color(TEXT),
             );
             ui.label(
-                RichText::new("依次导入实验数据与数据库 CSV，再点击「设置容差并匹配」。")
+                RichText::new("依次导入实验数据与数据库 CSV，再点击「设置容差并匹配」；结果可切换表格 / 可视化 / 分子量分类三种视图。")
                     .size(13.0)
                     .color(MUTED),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let width = 690.0;
+                let width = 800.0;
                 let pad = ((ui.available_width() - width) / 2.0).max(0.0);
                 ui.add_space(pad);
                 pill(ui, "① 导入实验 CSV", ACCENT_DARK, ACCENT_SOFT);
                 pill(ui, "② 导入数据库 CSV", ACCENT_DARK, ACCENT_SOFT);
-                pill(ui, "③ 设置 ppm 容差并匹配", ACCENT_DARK, ACCENT_SOFT);
-                pill(ui, "④ 导出结果 CSV", ACCENT_DARK, ACCENT_SOFT);
+                pill(ui, "③ 设置 ppm / Da 容差并匹配", ACCENT_DARK, ACCENT_SOFT);
+                pill(ui, "④ 查看图表与分类并导出", ACCENT_DARK, ACCENT_SOFT);
             });
         });
     });
@@ -1607,22 +3526,11 @@ fn render_results_table(
     ui: &mut Ui,
     output: &MatchOutput,
     database: &LoadedTable,
-    filter: Filter,
+    annotations: Option<&AnnotationOutput>,
+    visible: &[usize],
     selected_row: Option<usize>,
+    unit: ErrorUnit,
 ) -> Option<usize> {
-    let visible: Vec<usize> = output
-        .results
-        .iter()
-        .enumerate()
-        .filter(|(_, result)| match filter {
-            Filter::All => true,
-            Filter::Matched => result.status == MatchStatus::Matched,
-            Filter::Unmatched => result.status == MatchStatus::NotMatched,
-            Filter::Invalid => result.status == MatchStatus::InvalidValue,
-        })
-        .map(|(index, _)| index)
-        .collect();
-
     if visible.is_empty() {
         Frame::default()
             .fill(Color32::from_rgb(246, 249, 251))
@@ -1632,7 +3540,7 @@ fn render_results_table(
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("当前筛选条件下没有记录")
+                        RichText::new("当前筛选条件下没有记录（可清除加合态 / 类别 / 目标范围筛选）")
                             .size(13.5)
                             .color(MUTED),
                     );
@@ -1652,26 +3560,28 @@ fn render_results_table(
         .cell_layout(Layout::left_to_right(Align::Center))
         .min_scrolled_height(130.0)
         .max_scroll_height(390.0)
-        .column(Column::exact(54.0))
-        .column(Column::initial(128.0).at_least(104.0))
-        .column(Column::initial(94.0).at_least(86.0))
-        .column(Column::initial(138.0).at_least(112.0))
-        .column(Column::initial(116.0).at_least(100.0))
-        .column(Column::initial(106.0).at_least(92.0))
-        .column(Column::initial(98.0).at_least(88.0))
-        .column(Column::initial(92.0).at_least(80.0))
-        .column(Column::remainder().at_least(170.0))
+        .column(Column::exact(46.0))
+        .column(Column::initial(108.0).at_least(92.0))
+        .column(Column::initial(88.0).at_least(78.0))
+        .column(Column::initial(112.0).at_least(96.0))
+        .column(Column::initial(112.0).at_least(96.0))
+        .column(Column::initial(108.0).at_least(92.0))
+        .column(Column::initial(72.0).at_least(64.0))
+        .column(Column::initial(96.0).at_least(84.0))
+        .column(Column::initial(84.0).at_least(72.0))
+        .column(Column::remainder().at_least(150.0))
         .header(34.0, |mut header| {
             for title in [
-                "#",
-                "实验 m/z",
-                "状态",
-                "数据库 m/z",
-                "差值 (Da)",
-                "差值 (ppm)",
-                "|差值| ppm",
-                "数据库行号",
-                "数据库命中摘要",
+                "#".to_string(),
+                "实验 m/z".into(),
+                "状态".into(),
+                "数据库 m/z".into(),
+                format!("误差 ({})", unit.label()),
+                "推荐加合态".into(),
+                "概率".into(),
+                "分子量类别".into(),
+                "数据库行号".into(),
+                "数据库命中摘要".into(),
             ] {
                 header.col(|ui| {
                     ui.label(RichText::new(title).size(12.0).strong().color(MUTED));
@@ -1680,10 +3590,17 @@ fn render_results_table(
         })
         .body(|body| {
             body.rows(34.0, visible.len(), |mut row| {
-                let visible_index = row.index();
-                let result_index = visible[visible_index];
+                let result_index = visible[row.index()];
                 let result = &output.results[result_index];
                 row.set_selected(selected_row == Some(result_index));
+                let db_row = result.db_row;
+                let recommendation = annotations
+                    .and_then(|item| db_row.and_then(|db_row| item.adduct_by_db_row.get(db_row)))
+                    .and_then(|item| item.as_ref());
+                let class_label = annotations
+                    .and_then(|item| db_row.and_then(|db_row| item.classification.rows.get(db_row)))
+                    .and_then(|item| item.as_ref())
+                    .map(|info| info.class_label.clone());
 
                 row.col(|ui| {
                     ui.label(
@@ -1726,21 +3643,15 @@ fn render_results_table(
                     ui.label(RichText::new(text).size(13.0).color(TEXT));
                 });
                 row.col(|ui| {
-                    let text = result
-                        .diff_da
-                        .map(|v| format!("{:+.6}", v))
-                        .unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(text).size(12.5).color(TEXT));
-                });
-                row.col(|ui| {
-                    let text = result
-                        .diff_ppm
-                        .map(format_ppm)
-                        .unwrap_or_else(|| "—".into());
-                    let color = result
-                        .diff_ppm
-                        .map(|v| {
-                            if v >= 0.0 {
+                    let error = result.error_in(unit);
+                    let text = match (error, unit) {
+                        (Some(value), ErrorUnit::Ppm) => format_ppm(value),
+                        (Some(value), ErrorUnit::Da) => format!("{:+.6}", value),
+                        (None, _) => "—".into(),
+                    };
+                    let color = error
+                        .map(|value| {
+                            if value >= 0.0 {
                                 BLUE
                             } else {
                                 Color32::from_rgb(125, 76, 180)
@@ -1750,22 +3661,51 @@ fn render_results_table(
                     ui.label(RichText::new(text).size(12.5).strong().color(color));
                 });
                 row.col(|ui| {
-                    let text = result
-                        .abs_diff_ppm
-                        .map(|v| format!("{:.4}", v))
-                        .unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(text).size(12.5).color(TEXT));
+                    match recommendation {
+                        Some(rec) => {
+                            let mismatch = rec.recorded_agrees == Some(false);
+                            let text = if mismatch {
+                                format!("{} !", rec.recommended)
+                            } else {
+                                rec.recommended.clone()
+                            };
+                            let response = ui.label(
+                                RichText::new(text)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(if mismatch { AMBER } else { ACCENT_DARK }),
+                            );
+                            if mismatch {
+                                response.on_hover_text(format!(
+                                    "推荐 {}，但数据库标注 {}，两者不一致",
+                                    rec.recommended,
+                                    rec.recorded_adduct.as_deref().unwrap_or("未标注")
+                                ));
+                            }
+                        }
+                        None => {
+                            ui.label(RichText::new("—").size(12.5).color(MUTED));
+                        }
+                    }
                 });
                 row.col(|ui| {
-                    let text = result
-                        .db_row
+                    let text = recommendation
+                        .map(|rec| format!("{:.1}%", rec.probability))
+                        .unwrap_or_else(|| "—".into());
+                    ui.label(RichText::new(text).size(12.0).color(TEXT));
+                });
+                row.col(|ui| {
+                    let text = class_label.unwrap_or_else(|| "—".into());
+                    ui.label(RichText::new(text).size(12.0).color(BLUE));
+                });
+                row.col(|ui| {
+                    let text = db_row
                         .map(|row| format!("{}", row + 1))
                         .unwrap_or_else(|| "—".into());
                     ui.label(RichText::new(text).size(12.5).color(MUTED));
                 });
                 row.col(|ui| {
-                    let text = result
-                        .db_row
+                    let text = db_row
                         .map(|row| db_brief(db_table, row))
                         .unwrap_or_else(|| "—".into());
                     ui.add(Label::new(RichText::new(text).size(12.5).color(TEXT)).truncate());
@@ -1775,24 +3715,240 @@ fn render_results_table(
                 if response.clicked() {
                     clicked = Some(result_index);
                 }
-                response.on_hover_text("点击查看数据库完整记录");
+                response.on_hover_text("点击查看数据库记录、加合态概率与分类依据");
             });
         });
 
     clicked
 }
 
-fn count_filter(output: &MatchOutput, filter: Filter) -> usize {
+fn tab_button(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    if selected {
+        ui.add(
+            Button::new(RichText::new(text).size(13.0).strong().color(WHITE))
+                .fill(ACCENT)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(9))
+                .min_size(Vec2::new(104.0, 34.0)),
+        )
+    } else {
+        ui.scope(|ui| {
+            let widgets = &mut ui.style_mut().visuals.widgets;
+            widgets.inactive.bg_fill = WHITE;
+            widgets.inactive.weak_bg_fill = WHITE;
+            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+            widgets.hovered.bg_fill = ACCENT_SOFT;
+            widgets.hovered.weak_bg_fill = ACCENT_SOFT;
+            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+            ui.add(
+                Button::new(RichText::new(text).size(13.0))
+                    .corner_radius(CornerRadius::same(9))
+                    .min_size(Vec2::new(104.0, 34.0)),
+            )
+        })
+        .inner
+    }
+}
+
+fn unit_chip(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    if selected {
+        ui.add(
+            Button::new(RichText::new(text).size(12.5).strong().color(WHITE))
+                .fill(ACCENT)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(16))
+                .min_size(Vec2::new(56.0, 30.0)),
+        )
+    } else {
+        ui.scope(|ui| {
+            let widgets = &mut ui.style_mut().visuals.widgets;
+            widgets.inactive.bg_fill = WHITE;
+            widgets.inactive.weak_bg_fill = WHITE;
+            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+            widgets.hovered.bg_fill = ACCENT_SOFT;
+            widgets.hovered.weak_bg_fill = ACCENT_SOFT;
+            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+            ui.add(
+                Button::new(RichText::new(text).size(12.5))
+                    .corner_radius(CornerRadius::same(16))
+                    .min_size(Vec2::new(56.0, 30.0)),
+            )
+        })
+        .inner
+    }
+}
+
+fn text_metric_card(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    hint: &str,
+    color: Color32,
+    soft: Color32,
+) {
+    Frame::default()
+        .fill(WHITE)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.5, color);
+                ui.label(RichText::new(label).size(12.5).strong().color(MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    Frame::default()
+                        .fill(soft)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(hint).size(10.5).color(color));
+                        });
+                });
+            });
+            ui.label(RichText::new(value).size(24.0).strong().color(color));
+        });
+}
+
+fn default_bounds_for_unit(unit: ErrorUnit) -> (f64, f64) {
+    match unit {
+        ErrorUnit::Ppm => (-10.0, 10.0),
+        ErrorUnit::Da => (-0.01, 0.01),
+    }
+}
+
+fn expand_range_if_equal(min: f64, max: f64) -> (f64, f64) {
+    if (max - min).abs() < 1e-9 {
+        (min - 0.5, max + 0.5)
+    } else {
+        (min, max)
+    }
+}
+
+fn experimental_range(output: &MatchOutput) -> Option<(f64, f64)> {
+    let mut min: Option<f64> = None;
+    let mut max: Option<f64> = None;
+    for result in &output.results {
+        if let Some(mz) = result
+            .experimental_mz
+            .filter(|value| value.is_finite() && *value > 0.0)
+        {
+            min = Some(min.map_or(mz, |current| current.min(mz)));
+            max = Some(max.map_or(mz, |current| current.max(mz)));
+        }
+    }
+    Some(expand_range_if_equal(min?, max?))
+}
+
+fn matched_experimental_range(output: &MatchOutput) -> Option<(f64, f64)> {
+    let mut min: Option<f64> = None;
+    let mut max: Option<f64> = None;
+    for result in &output.results {
+        if result.status != MatchStatus::Matched {
+            continue;
+        }
+        if let Some(mz) = result
+            .experimental_mz
+            .filter(|value| value.is_finite() && *value > 0.0)
+        {
+            min = Some(min.map_or(mz, |current| current.min(mz)));
+            max = Some(max.map_or(mz, |current| current.max(mz)));
+        }
+    }
+    Some(expand_range_if_equal(min?, max?))
+}
+
+fn matched_class_options(
+    output: &MatchOutput,
+    annotations: Option<&AnnotationOutput>,
+) -> Vec<(usize, String)> {
+    let mut set: BTreeSet<(usize, String)> = BTreeSet::new();
+    let Some(annotations) = annotations else {
+        return Vec::new();
+    };
+    for result in &output.results {
+        if result.status != MatchStatus::Matched {
+            continue;
+        }
+        let Some(db_row) = result.db_row else {
+            continue;
+        };
+        if let Some(info) = annotations
+            .classification
+            .rows
+            .get(db_row)
+            .and_then(|item| item.as_ref())
+        {
+            set.insert((info.class_index, info.class_label.clone()));
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn visible_result_indices(
+    output: &MatchOutput,
+    annotations: Option<&AnnotationOutput>,
+    filter: Filter,
+    adduct_filter: Option<&str>,
+    class_filter: Option<usize>,
+    range: Option<(f64, f64)>,
+) -> Vec<usize> {
     output
         .results
         .iter()
-        .filter(|result| match filter {
-            Filter::All => true,
-            Filter::Matched => result.status == MatchStatus::Matched,
-            Filter::Unmatched => result.status == MatchStatus::NotMatched,
-            Filter::Invalid => result.status == MatchStatus::InvalidValue,
+        .enumerate()
+        .filter(|(_, result)| {
+            let status_ok = match filter {
+                Filter::All => true,
+                Filter::Matched => result.status == MatchStatus::Matched,
+                Filter::Unmatched => result.status == MatchStatus::NotMatched,
+                Filter::Invalid => result.status == MatchStatus::InvalidValue,
+            };
+            if !status_ok {
+                return false;
+            }
+            if let Some((lo, hi)) = range {
+                match result.experimental_mz {
+                    Some(mz) if mz.is_finite() && mz >= lo && mz <= hi => {}
+                    _ => return false,
+                }
+            }
+            if adduct_filter.is_none() && class_filter.is_none() {
+                return true;
+            }
+            if result.status != MatchStatus::Matched {
+                return false;
+            }
+            let Some(db_row) = result.db_row else {
+                return false;
+            };
+            if let Some(wanted) = adduct_filter {
+                let ok = annotations
+                    .and_then(|item| item.adduct_by_db_row.get(db_row))
+                    .and_then(|item| item.as_ref())
+                    .is_some_and(|rec| rec.recommended == wanted);
+                if !ok {
+                    return false;
+                }
+            }
+            if let Some(wanted) = class_filter {
+                let ok = annotations
+                    .and_then(|item| item.classification.rows.get(db_row))
+                    .and_then(|item| item.as_ref())
+                    .is_some_and(|info| info.class_index == wanted);
+                if !ok {
+                    return false;
+                }
+            }
+            true
         })
-        .count()
+        .map(|(index, _)| index)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

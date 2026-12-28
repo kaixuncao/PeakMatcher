@@ -2,6 +2,8 @@
 
 #[cfg(feature = "gui")]
 mod app;
+#[cfg(feature = "gui")]
+mod charts;
 
 #[cfg(feature = "gui")]
 fn main() -> eframe::Result<()> {
