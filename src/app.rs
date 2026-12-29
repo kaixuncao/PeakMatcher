@@ -15,24 +15,8 @@ use peak_matcher::{
 };
 
 use crate::charts::{self, ErrorPoint, PeakPoint};
+use crate::theme::pal;
 
-const BG: Color32 = Color32::from_rgb(243, 247, 250);
-const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
-const NAVY: Color32 = Color32::from_rgb(15, 37, 55);
-const TEXT: Color32 = Color32::from_rgb(24, 42, 58);
-const MUTED: Color32 = Color32::from_rgb(96, 114, 130);
-const BORDER: Color32 = Color32::from_rgb(220, 229, 236);
-const ACCENT: Color32 = Color32::from_rgb(13, 148, 136);
-const ACCENT_DARK: Color32 = Color32::from_rgb(9, 113, 105);
-const ACCENT_SOFT: Color32 = Color32::from_rgb(226, 246, 242);
-const GREEN: Color32 = Color32::from_rgb(16, 140, 100);
-const GREEN_SOFT: Color32 = Color32::from_rgb(228, 247, 239);
-const AMBER: Color32 = Color32::from_rgb(176, 108, 8);
-const AMBER_SOFT: Color32 = Color32::from_rgb(254, 245, 224);
-const RED: Color32 = Color32::from_rgb(194, 60, 60);
-const RED_SOFT: Color32 = Color32::from_rgb(253, 236, 236);
-const BLUE: Color32 = Color32::from_rgb(45, 105, 190);
-const BLUE_SOFT: Color32 = Color32::from_rgb(234, 241, 252);
 
 const DETAIL_PREVIEW_CHARS: usize = 700;
 
@@ -158,6 +142,7 @@ pub struct PeakMatcherApp {
     target_range: Option<(f64, f64)>,
     range_error: Option<String>,
     range_filter_enabled: bool,
+    dark: bool,
 }
 
 impl PeakMatcherApp {
@@ -189,6 +174,7 @@ impl PeakMatcherApp {
             target_range: None,
             range_error: None,
             range_filter_enabled: false,
+            dark: false,
         }
     }
 
@@ -787,61 +773,91 @@ impl PeakMatcherApp {
             ui.label(
                 RichText::new("所有计算均在本机完成 · ppm: (实验 m/z − 数据库 mz) ÷ 数据库 mz × 1,000,000 · Da: 实验 m/z − 数据库 mz")
                     .size(11.5)
-                    .color(MUTED),
+                    .color(pal().muted),
             );
         });
     }
 
-    fn header(&self, ui: &mut Ui) {
-        Frame::default()
-            .fill(NAVY)
-            .corner_radius(CornerRadius::same(18))
-            .inner_margin(Margin::symmetric(24, 20))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    draw_logo(ui, 48.0);
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("质谱峰匹配工作台")
-                                .size(28.0)
-                                .strong()
-                                .color(WHITE),
-                        );
-                        ui.add_space(1.0);
-                        ui.label(
-                            RichText::new(
-                                "导入实验与数据库 CSV · ppm / Da 双单位匹配 · 分子量分类与加合态注释 · 交互式可视化",
-                            )
-                            .size(13.5)
-                            .color(Color32::from_rgb(188, 207, 220)),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Frame::default()
-                            .fill(Color32::from_rgb(27, 59, 78))
-                            .corner_radius(CornerRadius::same(20))
-                            .inner_margin(Margin::symmetric(14, 7))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (dot_rect, _) =
-                                        ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                    ui.painter().circle_filled(
-                                        dot_rect.center(),
-                                        4.0,
-                                        Color32::from_rgb(80, 220, 170),
-                                    );
-                                    ui.label(
-                                        RichText::new("本地离线 · 数据不上传")
-                                            .size(12.0)
-                                            .color(Color32::from_rgb(215, 238, 232)),
-                                    );
-                                });
+    fn header(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0), Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(18), p.navy);
+        // Decorative glows behind the header content, clipped to the banner.
+        let glow = painter.with_clip_rect(rect);
+        soft_glow(
+            &glow,
+            egui::pos2(rect.right() - 70.0, rect.top() - 20.0),
+            210.0,
+            p.accent,
+            46,
+        );
+        soft_glow(
+            &glow,
+            egui::pos2(rect.left() + 30.0, rect.bottom() + 70.0),
+            180.0,
+            p.accent,
+            26,
+        );
+
+        let mut toggle_theme = false;
+        let inner = rect.shrink2(Vec2::new(24.0, 18.0));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                draw_logo(ui, 48.0);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("质谱峰匹配工作台")
+                            .size(28.0)
+                            .strong()
+                            .color(pal().on_accent),
+                    );
+                    ui.add_space(1.0);
+                    ui.label(
+                        RichText::new(
+                            "导入实验与数据库 CSV · ppm / Da 双单位匹配 · 分子量分类与加合态注释 · 交互式可视化",
+                        )
+                        .size(13.5)
+                        .color(pal().header_sub),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    Frame::default()
+                        .fill(pal().header_chip_bg)
+                        .corner_radius(CornerRadius::same(20))
+                        .inner_margin(Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (dot_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                ui.painter().circle_filled(
+                                    dot_rect.center(),
+                                    4.0,
+                                    pal().header_dot,
+                                );
+                                ui.label(
+                                    RichText::new("本地离线 · 数据不上传")
+                                        .size(12.0)
+                                        .color(pal().header_chip_fg),
+                                );
                             });
-                    });
+                        });
+                    ui.add_space(8.0);
+                    if theme_chip(ui, pal().dark) {
+                        toggle_theme = true;
+                    }
                 });
             });
+        });
+
+        if toggle_theme {
+            self.dark = !self.dark;
+            crate::theme::set_dark(self.dark);
+            configure_style(ui.ctx());
+        }
     }
 
     fn notice_banner(&self, ui: &mut Ui) {
@@ -849,9 +865,9 @@ impl PeakMatcherApp {
             return;
         };
         let (bg, stroke_color, fg, marker) = match notice.kind {
-            NoticeKind::Success => (GREEN_SOFT, Color32::from_rgb(160, 218, 196), GREEN, "成功"),
-            NoticeKind::Info => (BLUE_SOFT, Color32::from_rgb(176, 200, 235), BLUE, "提示"),
-            NoticeKind::Error => (RED_SOFT, Color32::from_rgb(235, 178, 178), RED, "错误"),
+            NoticeKind::Success => (pal().green_soft, pal().green_border, pal().green, "成功"),
+            NoticeKind::Info => (pal().blue_soft, pal().blue_border, pal().blue, "提示"),
+            NoticeKind::Error => (pal().red_soft, pal().red_border, pal().red, "错误"),
         };
         Frame::default()
             .fill(bg)
@@ -862,7 +878,7 @@ impl PeakMatcherApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(marker).size(14.0).strong().color(fg));
-                    ui.add(Label::new(RichText::new(&notice.text).size(13.0).color(TEXT)).wrap());
+                    ui.add(Label::new(RichText::new(&notice.text).size(13.0).color(pal().text)).wrap());
                 });
             });
     }
@@ -896,13 +912,13 @@ impl PeakMatcherApp {
             ui.set_width(ui.available_width());
             ui.set_min_height(226.0);
             ui.horizontal(|ui| {
-                step_badge(ui, number, ACCENT, ACCENT_SOFT);
-                ui.label(RichText::new(title).size(16.0).strong().color(TEXT));
+                step_badge(ui, number, pal().accent, pal().accent_soft);
+                ui.label(RichText::new(title).size(16.0).strong().color(pal().text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if loaded.is_some() {
-                        pill(ui, "已导入", GREEN, GREEN_SOFT);
+                        pill(ui, "已导入", pal().green, pal().green_soft);
                     } else {
-                        pill(ui, "待导入", MUTED, Color32::from_rgb(238, 243, 247));
+                        pill(ui, "待导入", pal().muted, pal().subtle);
                     }
                 });
             });
@@ -910,7 +926,7 @@ impl PeakMatcherApp {
 
             match loaded {
                 None => {
-                    ui.add(Label::new(RichText::new(description).size(13.0).color(MUTED)).wrap());
+                    ui.add(Label::new(RichText::new(description).size(13.0).color(pal().muted)).wrap());
                     ui.add_space(10.0);
                     if outline_button(ui, choose_label, 184.0, 36.0).clicked() {
                         choose_clicked = true;
@@ -918,13 +934,13 @@ impl PeakMatcherApp {
                 }
                 Some(loaded) => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("CSV").size(11.0).strong().color(ACCENT_DARK));
+                        ui.label(RichText::new("CSV").size(11.0).strong().color(pal().accent_dark));
                         ui.add(
                             Label::new(
                                 RichText::new(file_name(&loaded.path))
                                     .size(15.0)
                                     .strong()
-                                    .color(TEXT),
+                                    .color(pal().text),
                             )
                             .truncate(),
                         )
@@ -938,11 +954,11 @@ impl PeakMatcherApp {
                             loaded.table.delimiter.label()
                         ))
                         .size(12.5)
-                        .color(MUTED),
+                        .color(pal().muted),
                     );
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("数值列").size(13.0).color(MUTED));
+                        ui.label(RichText::new("数值列").size(13.0).color(pal().muted));
                         let mut selected = loaded.selected_col;
                         let selected_text = selected
                             .and_then(|index| loaded.columns.iter().find(|c| c.index == index))
@@ -993,7 +1009,7 @@ impl PeakMatcherApp {
                             }
                             _ => String::new(),
                         };
-                        ui.label(RichText::new(range).size(11.5).color(MUTED));
+                        ui.label(RichText::new(range).size(11.5).color(pal().muted));
                     }
                     if role == Role::Database {
                         if let Some(alignment) = loaded.alignment.as_ref() {
@@ -1001,7 +1017,7 @@ impl PeakMatcherApp {
                             ui.separator();
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("字段对齐").size(12.5).strong().color(TEXT));
+                                ui.label(RichText::new("字段对齐").size(12.5).strong().color(pal().text));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if soft_button(ui, "字段对齐与重命名指引", 168.0, 28.0).clicked() {
                                         alignment_clicked = true;
@@ -1018,9 +1034,9 @@ impl PeakMatcherApp {
                                 ] {
                                     let matched = alignment.field(field);
                                     if matched.column.is_some() {
-                                        pill(ui, &format!("{} 已对齐", field.label()), GREEN, GREEN_SOFT);
+                                        pill(ui, &format!("{} 已对齐", field.label()), pal().green, pal().green_soft);
                                     } else {
-                                        pill(ui, &format!("{} 缺失", field.label()), AMBER, AMBER_SOFT);
+                                        pill(ui, &format!("{} 缺失", field.label()), pal().amber, pal().amber_soft);
                                     }
                                 }
                             });
@@ -1042,7 +1058,7 @@ impl PeakMatcherApp {
                                             labels
                                         ))
                                         .size(11.5)
-                                        .color(AMBER),
+                                        .color(pal().amber),
                                     )
                                     .wrap(),
                                 );
@@ -1103,17 +1119,17 @@ impl PeakMatcherApp {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        step_badge(ui, "03", ACCENT, ACCENT_SOFT);
+                        step_badge(ui, "03", pal().accent, pal().accent_soft);
                         ui.label(
                             RichText::new("匹配容差与误差单位")
                                 .size(16.0)
                                 .strong()
-                                .color(TEXT),
+                                .color(pal().text),
                         );
-                        pill(ui, &format!("当前单位：{}", unit.label()), ACCENT_DARK, ACCENT_SOFT);
+                        pill(ui, &format!("当前单位：{}", unit.label()), pal().accent_dark, pal().accent_soft);
                     });
                     ui.add_space(2.0);
-                    ui.label(RichText::new(unit.formula()).size(12.5).color(MUTED));
+                    ui.label(RichText::new(unit.formula()).size(12.5).color(pal().muted));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary_button(ui, button_text, 218.0, 40.0, ready).clicked() {
@@ -1123,26 +1139,26 @@ impl PeakMatcherApp {
                         ui.label(
                             RichText::new("请先导入两份 CSV 并完成字段对齐")
                                 .size(12.0)
-                                .color(MUTED),
+                                .color(pal().muted),
                         );
                     }
                 });
             });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("当前允许范围").size(12.5).color(MUTED));
+                ui.label(RichText::new("当前允许范围").size(12.5).color(pal().muted));
                 pill(
                     ui,
                     &format!("负向 {} {}", lower_text, unit.label()),
-                    ACCENT_DARK,
-                    ACCENT_SOFT,
+                    pal().accent_dark,
+                    pal().accent_soft,
                 );
-                ui.label(RichText::new("～").size(12.5).color(MUTED));
+                ui.label(RichText::new("～").size(12.5).color(pal().muted));
                 pill(
                     ui,
                     &format!("正向 {} {}", upper_text, unit.label()),
-                    ACCENT_DARK,
-                    ACCENT_SOFT,
+                    pal().accent_dark,
+                    pal().accent_soft,
                 );
                 if soft_button(ui, &format!("切换为 {}", other_unit.label()), 104.0, 28.0).clicked() {
                     switch_unit_clicked = true;
@@ -1150,7 +1166,7 @@ impl PeakMatcherApp {
                 ui.label(
                     RichText::new("实验值偏小为负、偏大为正；边界值包含在内，按当前单位取绝对误差最小者，并列取数据库行号更小者。")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(pal().muted),
                 );
             });
         });
@@ -1173,7 +1189,7 @@ impl PeakMatcherApp {
         let upper_text = format_input(tolerance.upper, true);
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("匹配结果").size(19.0).strong().color(TEXT));
+            ui.label(RichText::new("匹配结果").size(19.0).strong().color(pal().text));
             pill(
                 ui,
                 &format!(
@@ -1182,15 +1198,15 @@ impl PeakMatcherApp {
                     upper_text,
                     tolerance.unit.label()
                 ),
-                ACCENT_DARK,
-                ACCENT_SOFT,
+                pal().accent_dark,
+                pal().accent_soft,
             );
             if let Some(annotations) = self.annotations.as_ref() {
                 pill(
                     ui,
                     &format!("分子量类别 {} 类", annotations.classification.classes.len()),
-                    BLUE,
-                    BLUE_SOFT,
+                    pal().blue,
+                    pal().blue_soft,
                 );
                 pill(
                     ui,
@@ -1199,8 +1215,8 @@ impl PeakMatcherApp {
                         annotations.aggregates.annotated_matches,
                         annotations.aggregates.total_matches
                     ),
-                    GREEN,
-                    GREEN_SOFT,
+                    pal().green,
+                    pal().green_soft,
                 );
             }
         });
@@ -1219,7 +1235,7 @@ impl PeakMatcherApp {
                 ui.label(
                     RichText::new("结果表筛选 · 范围曲线与误差统计 · 分子量分类依据")
                         .size(11.5)
-                        .color(MUTED),
+                        .color(pal().muted),
                 );
             });
         });
@@ -1254,7 +1270,7 @@ impl PeakMatcherApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("筛选").size(12.5).color(MUTED));
+                ui.label(RichText::new("筛选").size(12.5).color(pal().muted));
                 if filter_chip(ui, "全部", summary.total, filter == Filter::All).clicked() {
                     filter = Filter::All;
                 }
@@ -1353,14 +1369,14 @@ impl PeakMatcherApp {
                         visible.len()
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(pal().muted),
                 );
                 if range_filter_enabled {
                     if let Some((lo, hi)) = range {
                         ui.label(
                             RichText::new(format!("目标范围 {:.4} – {:.4}", lo, hi))
                                 .size(11.5)
-                                .color(ACCENT_DARK),
+                                .color(pal().accent_dark),
                         );
                     }
                 }
@@ -1371,7 +1387,7 @@ impl PeakMatcherApp {
                             summary.db_invalid
                         ))
                         .size(12.0)
-                        .color(AMBER),
+                        .color(pal().amber),
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1397,11 +1413,11 @@ impl PeakMatcherApp {
         if let Some(path) = self.last_export.as_ref() {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("最近导出：").size(12.0).color(MUTED));
+                ui.label(RichText::new("最近导出：").size(12.0).color(pal().muted));
                 ui.label(
                     RichText::new(path.display().to_string())
                         .size(12.0)
-                        .color(ACCENT_DARK),
+                        .color(pal().accent_dark),
                 );
             });
         }
@@ -1506,15 +1522,15 @@ impl PeakMatcherApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("目标 m/z 范围").size(13.5).strong().color(TEXT));
-                ui.label(RichText::new("下限").size(12.5).color(MUTED));
+                ui.label(RichText::new("目标 m/z 范围").size(13.5).strong().color(pal().text));
+                ui.label(RichText::new("下限").size(12.5).color(pal().muted));
                 ui.add(
                     TextEdit::singleline(&mut min_text)
                         .id(Id::new("range_min_input"))
                         .desired_width(104.0)
                         .font(FontId::new(13.5, FontFamily::Monospace)),
                 );
-                ui.label(RichText::new("～ 上限").size(12.5).color(MUTED));
+                ui.label(RichText::new("～ 上限").size(12.5).color(pal().muted));
                 ui.add(
                     TextEdit::singleline(&mut max_text)
                         .id(Id::new("range_max_input"))
@@ -1533,12 +1549,12 @@ impl PeakMatcherApp {
             });
             if let Some(error) = self.range_error.as_ref() {
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("!  {error}")).size(12.0).color(RED));
+                ui.label(RichText::new(format!("!  {error}")).size(12.0).color(pal().red));
             }
             ui.label(
                 RichText::new("点击范围曲线上的柱可放大到该 m/z 区间；点击误差散点可跳转到结果表并查看详情；点击加合态条形可按该加合态筛选。")
                     .size(11.5)
-                    .color(MUTED),
+                    .color(pal().muted),
             );
         });
         self.target_min_text = min_text.clone();
@@ -1557,24 +1573,24 @@ impl PeakMatcherApp {
                 "范围内实验序列",
                 &range_all.to_string(),
                 "含未匹配峰",
-                BLUE,
-                BLUE_SOFT,
+                pal().blue,
+                pal().blue_soft,
             );
             text_metric_card(
                 &mut cols[1],
                 "范围内已匹配",
                 &range_matched.to_string(),
                 &format!("命中率 {:.1}%", hit_rate),
-                GREEN,
-                GREEN_SOFT,
+                pal().green,
+                pal().green_soft,
             );
             text_metric_card(
                 &mut cols[2],
                 "范围内分子量类别",
                 &range_classes.len().to_string(),
                 "按阈值归并",
-                ACCENT_DARK,
-                ACCENT_SOFT,
+                pal().accent_dark,
+                pal().accent_soft,
             );
             let (adduct_text, adduct_hint) = match &top_adduct {
                 Some((name, count)) => (name.as_str(), format!("首选 {} 条", count)),
@@ -1585,8 +1601,8 @@ impl PeakMatcherApp {
                 "主要加合态",
                 adduct_text,
                 &adduct_hint,
-                AMBER,
-                AMBER_SOFT,
+                pal().amber,
+                pal().amber_soft,
             );
         });
         ui.add_space(10.0);
@@ -1594,14 +1610,14 @@ impl PeakMatcherApp {
         // Range curve.
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("质量范围分布曲线").size(15.0).strong().color(TEXT));
+            ui.label(RichText::new("质量范围分布曲线").size(15.0).strong().color(pal().text));
             ui.label(
                 RichText::new(format!(
                     "目标范围 {:.4} – {:.4} m/z：{} 个实验峰，其中 {} 个已匹配；曲线按 m/z 等宽分箱统计。",
                     lo, hi, range_all, range_matched
                 ))
                 .size(12.0)
-                .color(MUTED),
+                .color(pal().muted),
             );
             ui.add_space(4.0);
             let curve = charts::draw_range_curve(ui, &peaks, effective_range, 232.0);
@@ -1615,7 +1631,7 @@ impl PeakMatcherApp {
         ui.columns(2, |cols| {
             card_frame().show(&mut cols[0], |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("质量误差散点图").size(15.0).strong().color(TEXT));
+                ui.label(RichText::new("质量误差散点图").size(15.0).strong().color(pal().text));
                 ui.label(
                     RichText::new(format!(
                         "纵轴为误差（{}），绿色带为当前容差 [{}, {}] {}。",
@@ -1625,7 +1641,7 @@ impl PeakMatcherApp {
                         unit.label()
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(pal().muted),
                 );
                 ui.add_space(4.0);
                 clicked_point = charts::draw_error_scatter(
@@ -1638,7 +1654,7 @@ impl PeakMatcherApp {
             });
             card_frame().show(&mut cols[1], |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("质量误差分布直方图").size(15.0).strong().color(TEXT));
+                ui.label(RichText::new("质量误差分布直方图").size(15.0).strong().color(pal().text));
                 ui.label(
                     RichText::new(format!(
                         "目标范围内 {} 个已匹配峰的误差分布（{}），虚线为容差边界。",
@@ -1646,7 +1662,7 @@ impl PeakMatcherApp {
                         unit.label()
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(pal().muted),
                 );
                 ui.add_space(4.0);
                 charts::draw_error_histogram(ui, &matched_errors, tolerance, 236.0);
@@ -1658,7 +1674,7 @@ impl PeakMatcherApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("各加合态概率可能性").size(15.0).strong().color(TEXT));
+                ui.label(RichText::new("各加合态概率可能性").size(15.0).strong().color(pal().text));
                 if let Some(annotations) = annotations {
                     pill(
                         ui,
@@ -1667,15 +1683,15 @@ impl PeakMatcherApp {
                             annotations.aggregates.annotated_matches,
                             annotations.aggregates.total_matches
                         ),
-                        GREEN,
-                        GREEN_SOFT,
+                        pal().green,
+                        pal().green_soft,
                     );
                 }
             });
             ui.label(
                 RichText::new("概率份额 = 各匹配峰在该加合态上的启发式概率之和占全部候选概率的比例；先验常见度与高斯误差似然（σ=5 ppm，数据库标注加权 1.5×）加权，非实验验证。")
                     .size(11.5)
-                    .color(MUTED),
+                    .color(pal().muted),
             );
             ui.add_space(4.0);
             match annotations {
@@ -1695,7 +1711,7 @@ impl PeakMatcherApp {
                                 annotations.aggregates.unannotated_matches
                             ))
                             .size(11.5)
-                            .color(AMBER),
+                            .color(pal().amber),
                         );
                     }
                 }
@@ -1703,7 +1719,7 @@ impl PeakMatcherApp {
                     ui.label(
                         RichText::new("没有可用的加合态概率：匹配峰对应的数据库记录缺少有效分子式，或尚未完成注释。")
                             .size(12.5)
-                            .color(AMBER),
+                            .color(pal().amber),
                     );
                 }
             }
@@ -1786,7 +1802,7 @@ impl PeakMatcherApp {
                 ui.label(
                     RichText::new("尚未计算分子量分类：请先完成匹配，并确认数据库分子式或加合态字段已对齐。")
                         .size(13.0)
-                        .color(AMBER),
+                        .color(pal().amber),
                 );
             });
             return;
@@ -1809,9 +1825,9 @@ impl PeakMatcherApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                step_badge(ui, "04", ACCENT, ACCENT_SOFT);
-                ui.label(RichText::new("分子量分类阈值").size(15.0).strong().color(TEXT));
-                ui.label(RichText::new("阈值 (Da)").size(12.5).color(MUTED));
+                step_badge(ui, "04", pal().accent, pal().accent_soft);
+                ui.label(RichText::new("分子量分类阈值").size(15.0).strong().color(pal().text));
+                ui.label(RichText::new("阈值 (Da)").size(12.5).color(pal().muted));
                 ui.add(
                     TextEdit::singleline(&mut threshold_text)
                         .id(Id::new("mw_threshold_input"))
@@ -1821,7 +1837,7 @@ impl PeakMatcherApp {
                 if secondary_button(ui, "重新分类", 86.0, 32.0).clicked() {
                     apply_threshold = true;
                 }
-                ui.label(RichText::new("快捷阈值").size(12.0).color(MUTED));
+                ui.label(RichText::new("快捷阈值").size(12.0).color(pal().muted));
                 for preset in [0.0001_f64, 0.001, 0.01, 0.1, 1.0] {
                     if chip_button(ui, &format!("{} Da", trim_float(preset))).clicked() {
                         threshold_text = trim_float(preset);
@@ -1831,12 +1847,12 @@ impl PeakMatcherApp {
             });
             if let Some(error) = self.mw_threshold_error.as_ref() {
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("!  {error}")).size(12.0).color(RED));
+                ui.label(RichText::new(format!("!  {error}")).size(12.0).color(pal().red));
             }
             ui.label(
                 RichText::new("判定规则：按中性单同位素质量升序；每类以最小质量为锚点，后续记录与锚点差值 ≤ 阈值即归入同一类（相同或相近分子量归为一类）。")
                     .size(12.0)
-                    .color(MUTED),
+                    .color(pal().muted),
             );
         });
         self.mw_threshold_text = threshold_text.clone();
@@ -1854,32 +1870,32 @@ impl PeakMatcherApp {
                 "已分类记录",
                 classification.classified,
                 "数据库行",
-                BLUE,
-                BLUE_SOFT,
+                pal().blue,
+                pal().blue_soft,
             );
             metric_card(
                 &mut cols[1],
                 "分子量类别",
                 classification.classes.len(),
                 "按当前阈值",
-                ACCENT_DARK,
-                ACCENT_SOFT,
+                pal().accent_dark,
+                pal().accent_soft,
             );
             metric_card(
                 &mut cols[2],
                 "最大类别成员",
                 largest,
                 "条数据库记录",
-                GREEN,
-                GREEN_SOFT,
+                pal().green,
+                pal().green_soft,
             );
             metric_card(
                 &mut cols[3],
                 "无法分类",
                 classification.unclassified,
                 "缺少分子式与可反推加合态",
-                AMBER,
-                AMBER_SOFT,
+                pal().amber,
+                pal().amber_soft,
             );
         });
         ui.add_space(10.0);
@@ -1915,7 +1931,7 @@ impl PeakMatcherApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("分子量类别一览").size(15.0).strong().color(TEXT));
+                ui.label(RichText::new("分子量类别一览").size(15.0).strong().color(pal().text));
                 ui.label(
                     RichText::new(format!(
                         "按成员数排序，显示前 {} 个（共 {} 类）；点击任意行查看成员与分类依据。",
@@ -1923,12 +1939,12 @@ impl PeakMatcherApp {
                         order.len()
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(pal().muted),
                 );
             });
             ui.add_space(4.0);
             if order.is_empty() {
-                ui.label(RichText::new("没有可分类的数据库记录。").size(12.5).color(AMBER));
+                ui.label(RichText::new("没有可分类的数据库记录。").size(12.5).color(pal().amber));
                 return;
             }
             ui.push_id("classes_overview", |ui| {
@@ -1958,7 +1974,7 @@ impl PeakMatcherApp {
                         "分类依据",
                     ] {
                         header.col(|ui| {
-                            ui.label(RichText::new(title).size(12.0).strong().color(MUTED));
+                            ui.label(RichText::new(title).size(12.0).strong().color(pal().muted));
                         });
                     }
                 })
@@ -1972,7 +1988,7 @@ impl PeakMatcherApp {
                                 RichText::new(&class.label)
                                     .size(12.0)
                                     .strong()
-                                    .color(ACCENT_DARK),
+                                    .color(pal().accent_dark),
                             );
                         });
                         row.col(|ui| {
@@ -1984,7 +2000,7 @@ impl PeakMatcherApp {
                                         .unwrap_or("—"),
                                 )
                                 .size(12.0)
-                                .color(TEXT),
+                                .color(pal().text),
                             );
                         });
                         row.col(|ui| {
@@ -1993,13 +2009,13 @@ impl PeakMatcherApp {
                                 .as_deref()
                                 .map(|value| truncate(value, 22))
                                 .unwrap_or_else(|| "—".into());
-                            ui.add(Label::new(RichText::new(name).size(12.0).color(TEXT)).truncate());
+                            ui.add(Label::new(RichText::new(name).size(12.0).color(pal().text)).truncate());
                         });
                         row.col(|ui| {
                             ui.label(
                                 RichText::new(format!("{:.4}", class.representative_mass))
                                     .size(12.0)
-                                    .color(TEXT),
+                                    .color(pal().text),
                             );
                         });
                         row.col(|ui| {
@@ -2007,7 +2023,7 @@ impl PeakMatcherApp {
                                 RichText::new(class.member_count.to_string())
                                     .size(12.0)
                                     .strong()
-                                    .color(BLUE),
+                                    .color(pal().blue),
                             );
                         });
                         row.col(|ui| {
@@ -2017,7 +2033,7 @@ impl PeakMatcherApp {
                                     class.min_mass, class.max_mass
                                 ))
                                 .size(11.5)
-                                .color(TEXT),
+                                .color(pal().text),
                             );
                         });
                         row.col(|ui| {
@@ -2025,7 +2041,7 @@ impl PeakMatcherApp {
                                 Label::new(
                                     RichText::new(truncate(&class.basis, 60))
                                         .size(11.5)
-                                        .color(MUTED),
+                                        .color(pal().muted),
                                 )
                                 .truncate(),
                             )
@@ -2049,19 +2065,19 @@ impl PeakMatcherApp {
                             RichText::new(format!("类别 {} 详情", class.label))
                                 .size(15.0)
                                 .strong()
-                                .color(TEXT),
+                                .color(pal().text),
                         );
                         pill(
                             ui,
                             &format!("代表质量 {:.4} Da", class.representative_mass),
-                            ACCENT_DARK,
-                            ACCENT_SOFT,
+                            pal().accent_dark,
+                            pal().accent_soft,
                         );
                         pill(
                             ui,
                             &format!("{} 条记录 · {} 个分子式", class.member_count, class.unique_formula_count),
-                            BLUE,
-                            BLUE_SOFT,
+                            pal().blue,
+                            pal().blue_soft,
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if soft_button(ui, "按此类别筛选结果表", 146.0, 28.0).clicked() {
@@ -2073,7 +2089,7 @@ impl PeakMatcherApp {
                         Label::new(
                             RichText::new(&class.basis)
                                 .size(12.0)
-                                .color(MUTED),
+                                .color(pal().muted),
                         )
                         .wrap(),
                     );
@@ -2108,7 +2124,7 @@ impl PeakMatcherApp {
                                     "化合物名称",
                                 ] {
                                     header.col(|ui| {
-                                        ui.label(RichText::new(title).size(11.5).strong().color(MUTED));
+                                        ui.label(RichText::new(title).size(11.5).strong().color(pal().muted));
                                     });
                                 }
                             })
@@ -2123,7 +2139,7 @@ impl PeakMatcherApp {
                                         ui.label(
                                             RichText::new(format!("{}", db_row + 1))
                                                 .size(11.5)
-                                                .color(MUTED),
+                                                .color(pal().muted),
                                         );
                                     });
                                     row.col(|ui| {
@@ -2131,7 +2147,7 @@ impl PeakMatcherApp {
                                             .and_then(|col| db_data.get(col))
                                             .map(|value| truncate(value, 20))
                                             .unwrap_or_else(|| "—".into());
-                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                        ui.label(RichText::new(text).size(11.5).color(pal().text));
                                     });
                                     row.col(|ui| {
                                         let text = adduct_col
@@ -2139,26 +2155,26 @@ impl PeakMatcherApp {
                                             .map(|value| value.trim())
                                             .filter(|value| !value.is_empty())
                                             .unwrap_or("—");
-                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                        ui.label(RichText::new(text).size(11.5).color(pal().text));
                                     });
                                     row.col(|ui| {
                                         let text = mz_col
                                             .and_then(|col| db_data.get(col))
                                             .map(|value| value.trim())
                                             .unwrap_or("—");
-                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                        ui.label(RichText::new(text).size(11.5).color(pal().text));
                                     });
                                     row.col(|ui| {
                                         let text = info
                                             .map(|item| format!("{:.4}", item.neutral_mass))
                                             .unwrap_or_else(|| "—".into());
-                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                        ui.label(RichText::new(text).size(11.5).color(pal().text));
                                     });
                                     row.col(|ui| {
                                         let text = info
                                             .map(|item| format!("{:+.4}", item.delta_to_anchor))
                                             .unwrap_or_else(|| "—".into());
-                                        ui.label(RichText::new(text).size(11.5).color(TEXT));
+                                        ui.label(RichText::new(text).size(11.5).color(pal().text));
                                     });
                                     row.col(|ui| {
                                         let text = name_col
@@ -2172,7 +2188,7 @@ impl PeakMatcherApp {
                                             .filter(|value| !value.is_empty())
                                             .unwrap_or_else(|| "—".into());
                                         ui.add(
-                                            Label::new(RichText::new(text).size(11.5).color(TEXT))
+                                            Label::new(RichText::new(text).size(11.5).color(pal().text))
                                                 .truncate(),
                                         );
                                     });
@@ -2187,7 +2203,7 @@ impl PeakMatcherApp {
                                     member_rows.len()
                                 ))
                                 .size(11.5)
-                                .color(MUTED),
+                                .color(pal().muted),
                             );
                         }
                     }
@@ -2239,7 +2255,7 @@ impl PeakMatcherApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("选中记录详情").size(16.0).strong().color(TEXT));
+                ui.label(RichText::new("选中记录详情").size(16.0).strong().color(pal().text));
                 ui.label(
                     RichText::new(format!(
                         "实验第 {} 条 · 原始 m/z 文本：{}",
@@ -2247,7 +2263,7 @@ impl PeakMatcherApp {
                         experiment_cell(&self.experiment, selected)
                     ))
                     .size(12.5)
-                    .color(MUTED),
+                    .color(pal().muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if soft_button(ui, "收起", 62.0, 28.0).clicked() {
@@ -2264,18 +2280,18 @@ impl PeakMatcherApp {
                     let unit = output.summary.tolerance.unit;
                     let annotations = self.annotations.as_ref();
                     ui.horizontal_wrapped(|ui| {
-                        mini_metric(ui, "实验 m/z", &format!("{:.5}", result.experimental_mz.unwrap_or(0.0)), BLUE, BLUE_SOFT);
-                        mini_metric(ui, "数据库 m/z", &format!("{:.5}", result.db_mz.unwrap_or(0.0)), ACCENT_DARK, ACCENT_SOFT);
-                        mini_metric(ui, "差值 (Da)", &format!("{:+.8}", result.diff_da.unwrap_or(0.0)), TEXT, Color32::from_rgb(238, 243, 247));
-                        mini_metric(ui, "差值 (ppm)", &format_ppm(result.diff_ppm.unwrap_or(0.0)), GREEN, GREEN_SOFT);
+                        mini_metric(ui, "实验 m/z", &format!("{:.5}", result.experimental_mz.unwrap_or(0.0)), pal().blue, pal().blue_soft);
+                        mini_metric(ui, "数据库 m/z", &format!("{:.5}", result.db_mz.unwrap_or(0.0)), pal().accent_dark, pal().accent_soft);
+                        mini_metric(ui, "差值 (Da)", &format!("{:+.8}", result.diff_da.unwrap_or(0.0)), pal().text, pal().subtle);
+                        mini_metric(ui, "差值 (ppm)", &format_ppm(result.diff_ppm.unwrap_or(0.0)), pal().green, pal().green_soft);
                         mini_metric(
                             ui,
                             &format!("|差值| ({})", unit.label()),
                             &format!("{:.5}", result.abs_error_in(unit).unwrap_or(0.0)),
-                            GREEN,
-                            GREEN_SOFT,
+                            pal().green,
+                            pal().green_soft,
                         );
-                        mini_metric(ui, "数据库行号", &format!("{}", db_row + 1), AMBER, AMBER_SOFT);
+                        mini_metric(ui, "数据库行号", &format!("{}", db_row + 1), pal().amber, pal().amber_soft);
                     });
                     ui.add_space(10.0);
 
@@ -2287,18 +2303,18 @@ impl PeakMatcherApp {
                         .and_then(|item| item.adduct_error_by_db_row.get(db_row))
                         .and_then(|item| item.as_ref());
                     Frame::default()
-                        .fill(Color32::from_rgb(247, 251, 251))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(208, 232, 228)))
+                        .fill(pal().surface_teal)
+                        .stroke(Stroke::new(1.0_f32, pal().surface_teal_border))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("加合态推荐").size(14.0).strong().color(TEXT));
+                                ui.label(RichText::new("加合态推荐").size(14.0).strong().color(pal().text));
                                 ui.label(
                                     RichText::new("由数据库分子式自动计算常见加合态，并结合当前实验 m/z 与容差评分")
                                         .size(11.5)
-                                        .color(MUTED),
+                                        .color(pal().muted),
                                 );
                             });
                             ui.add_space(4.0);
@@ -2308,38 +2324,38 @@ impl PeakMatcherApp {
                                         ui,
                                         "推荐加合态",
                                         &format!("{}（{}）", rec.recommended, rec.ion_display),
-                                        ACCENT_DARK,
-                                        ACCENT_SOFT,
+                                        pal().accent_dark,
+                                        pal().accent_soft,
                                     );
                                     mini_metric(
                                         ui,
                                         "概率",
                                         &format!("{:.1}%", rec.probability),
-                                        GREEN,
-                                        GREEN_SOFT,
+                                        pal().green,
+                                        pal().green_soft,
                                     );
                                     mini_metric(
                                         ui,
                                         "理论 m/z",
                                         &format!("{:.6}", rec.theoretical_mz),
-                                        BLUE,
-                                        BLUE_SOFT,
+                                        pal().blue,
+                                        pal().blue_soft,
                                     );
                                     mini_metric(
                                         ui,
                                         "误差",
                                         &format!("{:+.4} ppm / {:+.6} Da", rec.error_ppm, rec.error_da),
-                                        if rec.within_tolerance { GREEN } else { AMBER },
-                                        if rec.within_tolerance { GREEN_SOFT } else { AMBER_SOFT },
+                                        if rec.within_tolerance { pal().green } else { pal().amber },
+                                        if rec.within_tolerance { pal().green_soft } else { pal().amber_soft },
                                     );
                                     match rec.recorded_agrees {
-                                        Some(true) => pill(ui, "与数据库标注一致", GREEN, GREEN_SOFT),
-                                        Some(false) => pill(ui, "与数据库标注不一致", AMBER, AMBER_SOFT),
+                                        Some(true) => pill(ui, "与数据库标注一致", pal().green, pal().green_soft),
+                                        Some(false) => pill(ui, "与数据库标注不一致", pal().amber, pal().amber_soft),
                                         None => {
                                             if rec.recorded_adduct.is_some() {
-                                                pill(ui, "数据库加合态未识别", AMBER, AMBER_SOFT);
+                                                pill(ui, "数据库加合态未识别", pal().amber, pal().amber_soft);
                                             } else {
-                                                pill(ui, "数据库未标注", MUTED, Color32::from_rgb(238, 243, 247));
+                                                pill(ui, "数据库未标注", pal().muted, pal().subtle);
                                             }
                                         }
                                     }
@@ -2349,7 +2365,7 @@ impl PeakMatcherApp {
                                     Label::new(
                                         RichText::new(&rec.basis)
                                             .size(12.0)
-                                            .color(TEXT),
+                                            .color(pal().text),
                                     )
                                     .wrap(),
                                 );
@@ -2358,7 +2374,7 @@ impl PeakMatcherApp {
                                     RichText::new("各加合态概率（按概率降序；* 为数据库原始标注）")
                                         .size(11.5)
                                         .strong()
-                                        .color(MUTED),
+                                        .color(pal().muted),
                                 );
                                 ui.add_space(2.0);
                                 charts::draw_candidate_rows(ui, &rec.candidates);
@@ -2372,7 +2388,7 @@ impl PeakMatcherApp {
                                             "无法计算常见加合态：{reason}。请在数据库 CSV 中提供有效的 formula 列并在「字段对齐」中确认映射。"
                                         ))
                                         .size(12.5)
-                                        .color(AMBER),
+                                        .color(pal().amber),
                                     )
                                     .wrap(),
                                 );
@@ -2385,54 +2401,54 @@ impl PeakMatcherApp {
                         .and_then(|item| item.classification.rows.get(db_row))
                         .and_then(|item| item.as_ref());
                     Frame::default()
-                        .fill(Color32::from_rgb(247, 249, 253))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(212, 224, 240)))
+                        .fill(pal().surface_blue)
+                        .stroke(Stroke::new(1.0_f32, pal().surface_blue_border))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new("分子量分类").size(14.0).strong().color(TEXT));
+                            ui.label(RichText::new("分子量分类").size(14.0).strong().color(pal().text));
                             ui.add_space(4.0);
                             if let Some(info) = class_info {
                                 let class = annotations
                                     .and_then(|item| item.classification.classes.get(info.class_index));
                                 ui.horizontal_wrapped(|ui| {
-                                    mini_metric(ui, "分子量类别", &info.class_label, BLUE, BLUE_SOFT);
+                                    mini_metric(ui, "分子量类别", &info.class_label, pal().blue, pal().blue_soft);
                                     mini_metric(
                                         ui,
                                         "中性分子量",
                                         &format!("{:.4} Da", info.neutral_mass),
-                                        ACCENT_DARK,
-                                        ACCENT_SOFT,
+                                        pal().accent_dark,
+                                        pal().accent_soft,
                                     );
                                     mini_metric(
                                         ui,
                                         "与类别代表差",
                                         &format!("{:+.4} Da", info.delta_to_anchor),
-                                        TEXT,
-                                        Color32::from_rgb(238, 243, 247),
+                                        pal().text,
+                                        pal().subtle,
                                     );
-                                    mini_metric(ui, "质量来源", info.mass_source, MUTED, Color32::from_rgb(238, 243, 247));
+                                    mini_metric(ui, "质量来源", info.mass_source, pal().muted, pal().subtle);
                                     if let Some(class) = class {
                                         mini_metric(
                                             ui,
                                             "同类记录",
                                             &format!("{} 条", class.member_count),
-                                            BLUE,
-                                            BLUE_SOFT,
+                                            pal().blue,
+                                            pal().blue_soft,
                                         );
                                         mini_metric(
                                             ui,
                                             "类别质量范围",
                                             &format!("{:.4} – {:.4} Da", class.min_mass, class.max_mass),
-                                            BLUE,
-                                            BLUE_SOFT,
+                                            pal().blue,
+                                            pal().blue_soft,
                                         );
                                     }
                                 });
                                 ui.add_space(4.0);
                                 ui.add(
-                                    Label::new(RichText::new(&info.basis).size(12.0).color(TEXT)).wrap(),
+                                    Label::new(RichText::new(&info.basis).size(12.0).color(pal().text)).wrap(),
                                 );
                                 if let Some(class) = class {
                                     ui.add_space(2.0);
@@ -2440,7 +2456,7 @@ impl PeakMatcherApp {
                                         Label::new(
                                             RichText::new(format!("类别依据：{}", class.basis))
                                                 .size(11.5)
-                                                .color(MUTED),
+                                                .color(pal().muted),
                                         )
                                         .wrap(),
                                     );
@@ -2450,7 +2466,7 @@ impl PeakMatcherApp {
                                     Label::new(
                                         RichText::new("无法分类：缺少有效分子式，且无法由数据库 m/z 与标注加合态反推中性质量。")
                                             .size(12.5)
-                                            .color(AMBER),
+                                            .color(pal().amber),
                                     )
                                     .wrap(),
                                 );
@@ -2463,7 +2479,7 @@ impl PeakMatcherApp {
                     ui.label(
                         RichText::new("数据库原始字段（文本过长时仅预览前 700 个字符，完整内容见导出 CSV）")
                             .size(12.0)
-                            .color(MUTED),
+                            .color(pal().muted),
                     );
                     ui.add_space(4.0);
                     if let Some(db_data) = db_table.rows.get(db_row) {
@@ -2477,19 +2493,19 @@ impl PeakMatcherApp {
                                         RichText::new(header)
                                             .size(12.5)
                                             .strong()
-                                            .color(MUTED),
+                                            .color(pal().muted),
                                     );
                                     let value = db_data
                                         .get(column_index)
                                         .map(|s| s.as_str())
                                         .unwrap_or("");
                                     if value.is_empty() {
-                                        ui.label(RichText::new("（空）").size(12.5).color(MUTED));
+                                        ui.label(RichText::new("（空）").size(12.5).color(pal().muted));
                                     } else {
                                         let preview = truncate(value, DETAIL_PREVIEW_CHARS);
                                         ui.add(
                                             Label::new(
-                                                RichText::new(preview).size(12.5).color(TEXT),
+                                                RichText::new(preview).size(12.5).color(pal().text),
                                             )
                                             .wrap(),
                                         );
@@ -2501,7 +2517,7 @@ impl PeakMatcherApp {
                 }
                 MatchStatus::NotMatched => {
                     Frame::default()
-                        .fill(AMBER_SOFT)
+                        .fill(pal().amber_soft)
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(14))
                         .show(ui, |ui| {
@@ -2514,18 +2530,18 @@ impl PeakMatcherApp {
                                     output.summary.tolerance.unit.label()
                                 ))
                                 .size(13.0)
-                                .color(AMBER),
+                                .color(pal().amber),
                             );
                             ui.label(
                                 RichText::new("该实验行仍会保留在导出文件中；如需更多命中，可修改容差后重新匹配。")
                                     .size(12.5)
-                                    .color(TEXT),
+                                    .color(pal().text),
                             );
                         });
                 }
                 MatchStatus::InvalidValue => {
                     Frame::default()
-                        .fill(RED_SOFT)
+                        .fill(pal().red_soft)
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(14))
                         .show(ui, |ui| {
@@ -2533,12 +2549,12 @@ impl PeakMatcherApp {
                             ui.label(
                                 RichText::new("数值无效：该实验行的 m/z 为空、不是数字或不是正数。")
                                     .size(13.0)
-                                    .color(RED),
+                                    .color(pal().red),
                             );
                             ui.label(
                                 RichText::new("该实验行仍会保留在导出文件中，匹配相关列留空。")
                                     .size(12.5)
-                                    .color(TEXT),
+                                    .color(pal().text),
                             );
                         });
                 }
@@ -2586,30 +2602,30 @@ impl PeakMatcherApp {
                 .order(Order::Foreground)
                 .frame(
                     Frame::default()
-                        .fill(WHITE)
+                        .fill(pal().card)
                         .corner_radius(CornerRadius::same(16))
                         .inner_margin(Margin::same(22))
                         .shadow(Shadow {
                             offset: [0, 8],
                             blur: 28,
                             spread: 0,
-                            color: Color32::from_rgba_unmultiplied(10, 25, 40, 70),
+                            color: pal().shadow_dialog,
                         }),
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        step_badge(ui, "03", ACCENT, ACCENT_SOFT);
+                        step_badge(ui, "03", pal().accent, pal().accent_soft);
                         ui.label(
                             RichText::new("设置匹配容差与误差单位")
                                 .size(21.0)
                                 .strong()
-                                .color(TEXT),
+                                .color(pal().text),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
-                                    Button::new(RichText::new("×").size(22.0).color(MUTED))
+                                    Button::new(RichText::new("×").size(22.0).color(pal().muted))
                                         .frame(false),
                                 )
                                 .on_hover_text("取消")
@@ -2621,7 +2637,7 @@ impl PeakMatcherApp {
                     });
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("误差单位").size(13.0).strong().color(TEXT));
+                        ui.label(RichText::new("误差单位").size(13.0).strong().color(pal().text));
                         for candidate in [ErrorUnit::Ppm, ErrorUnit::Da] {
                             if unit_chip(ui, candidate.label(), dialog.unit == candidate).clicked()
                                 && dialog.unit != candidate
@@ -2635,7 +2651,7 @@ impl PeakMatcherApp {
                                 ErrorUnit::Da => "绝对误差，适合固定质量窗口（如 ±0.001 Da）",
                             })
                             .size(12.0)
-                            .color(MUTED),
+                            .color(pal().muted),
                         );
                     });
                     ui.add_space(4.0);
@@ -2648,12 +2664,12 @@ impl PeakMatcherApp {
                             }
                         ))
                         .size(13.0)
-                        .color(MUTED),
+                        .color(pal().muted),
                     );
                     ui.add_space(10.0);
 
                     Frame::default()
-                        .fill(BG)
+                        .fill(pal().bg)
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
@@ -2662,12 +2678,12 @@ impl PeakMatcherApp {
                                 RichText::new(dialog.unit.formula())
                                     .size(12.5)
                                     .strong()
-                                    .color(TEXT),
+                                    .color(pal().text),
                             );
                             ui.label(
                                 RichText::new("负向 = 实验值比数据库小；正向 = 实验值比数据库大。边界值包含在内，匹配当前单位下绝对误差最小者。")
                                     .size(12.0)
-                                    .color(MUTED),
+                                    .color(pal().muted),
                             );
                         });
                     ui.add_space(12.0);
@@ -2710,7 +2726,7 @@ impl PeakMatcherApp {
                     ui.add_space(10.0);
 
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("快捷预设").size(12.5).color(MUTED));
+                        ui.label(RichText::new("快捷预设").size(12.5).color(pal().muted));
                         match dialog.unit {
                             ErrorUnit::Ppm => {
                                 for preset in [5i64, 10, 20, 50, 100] {
@@ -2737,13 +2753,13 @@ impl PeakMatcherApp {
                     if let Some(error) = dialog.error.as_ref() {
                         ui.add_space(10.0);
                         Frame::default()
-                            .fill(RED_SOFT)
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(235, 178, 178)))
+                            .fill(pal().red_soft)
+                            .stroke(Stroke::new(1.0_f32, pal().red_border))
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(RichText::new(format!("!  {error}")).size(12.5).color(RED));
+                                ui.label(RichText::new(format!("!  {error}")).size(12.5).color(pal().red));
                             });
                     }
 
@@ -2761,7 +2777,7 @@ impl PeakMatcherApp {
                             ui.label(
                                 RichText::new("Enter 确认 · Esc 取消")
                                     .size(11.5)
-                                    .color(MUTED),
+                                    .color(pal().muted),
                             );
                         });
                     });
@@ -2825,30 +2841,30 @@ impl PeakMatcherApp {
                 .order(Order::Foreground)
                 .frame(
                     Frame::default()
-                        .fill(WHITE)
+                        .fill(pal().card)
                         .corner_radius(CornerRadius::same(16))
                         .inner_margin(Margin::same(22))
                         .shadow(Shadow {
                             offset: [0, 8],
                             blur: 28,
                             spread: 0,
-                            color: Color32::from_rgba_unmultiplied(10, 25, 40, 70),
+                            color: pal().shadow_dialog,
                         }),
                 )
                 .show(ctx, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        step_badge(ui, "02", ACCENT, ACCENT_SOFT);
+                        step_badge(ui, "02", pal().accent, pal().accent_soft);
                         ui.label(
                             RichText::new("数据库字段对齐与重命名指引")
                                 .size(20.0)
                                 .strong()
-                                .color(TEXT),
+                                .color(pal().text),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
-                                    Button::new(RichText::new("×").size(22.0).color(MUTED))
+                                    Button::new(RichText::new("×").size(22.0).color(pal().muted))
                                         .frame(false),
                                 )
                                 .on_hover_text("取消")
@@ -2863,7 +2879,7 @@ impl PeakMatcherApp {
                         Label::new(
                             RichText::new("以当前导入的数据库 CSV 为基准，按列标题搜索并匹配规范字段。未找到时按提示重命名列标题后重新导入，或在右侧下拉框手动指定对应列。")
                                 .size(12.5)
-                                .color(MUTED),
+                                .color(pal().muted),
                         )
                         .wrap(),
                     );
@@ -2877,18 +2893,18 @@ impl PeakMatcherApp {
                                 let current = dialog.alignment.field(field).clone();
                                 let is_needed = field.required() || field.needed();
                                 let fill = if current.column.is_some() {
-                                    WHITE
+                                    pal().card
                                 } else if is_needed {
-                                    AMBER_SOFT
+                                    pal().amber_soft
                                 } else {
-                                    Color32::from_rgb(247, 249, 251)
+                                    pal().faint
                                 };
                                 let stroke_color = if current.column.is_some() {
-                                    BORDER
+                                    pal().border
                                 } else if is_needed {
-                                    Color32::from_rgb(240, 210, 160)
+                                    pal().amber_border
                                 } else {
-                                    BORDER
+                                    pal().border
                                 };
                                 Frame::default()
                                     .fill(fill)
@@ -2899,17 +2915,17 @@ impl PeakMatcherApp {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
                                             if field.required() {
-                                                pill(ui, "必需", RED, RED_SOFT);
+                                                pill(ui, "必需", pal().red, pal().red_soft);
                                             } else if field.needed() {
-                                                pill(ui, "注释需要", AMBER, AMBER_SOFT);
+                                                pill(ui, "注释需要", pal().amber, pal().amber_soft);
                                             } else {
-                                                pill(ui, "可选", MUTED, Color32::from_rgb(238, 243, 247));
+                                                pill(ui, "可选", pal().muted, pal().subtle);
                                             }
                                             ui.label(
                                                 RichText::new(field.label())
                                                     .size(13.0)
                                                     .strong()
-                                                    .color(TEXT),
+                                                    .color(pal().text),
                                             );
                                             ui.label(
                                                 RichText::new(format!(
@@ -2917,7 +2933,7 @@ impl PeakMatcherApp {
                                                     field.canonical_title()
                                                 ))
                                                 .size(11.5)
-                                                .color(MUTED),
+                                                .color(pal().muted),
                                             );
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 let mut choice = current.column;
@@ -2970,7 +2986,7 @@ impl PeakMatcherApp {
                                                 Label::new(
                                                     RichText::new(field.rename_hint())
                                                         .size(11.5)
-                                                        .color(if is_needed { AMBER } else { MUTED }),
+                                                        .color(if is_needed { pal().amber } else { pal().muted }),
                                                 )
                                                 .wrap(),
                                             );
@@ -2983,13 +2999,13 @@ impl PeakMatcherApp {
                     if let Some(error) = dialog.error.as_ref() {
                         ui.add_space(8.0);
                         Frame::default()
-                            .fill(RED_SOFT)
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(235, 178, 178)))
+                            .fill(pal().red_soft)
+                            .stroke(Stroke::new(1.0_f32, pal().red_border))
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(RichText::new(format!("!  {error}")).size(12.5).color(RED));
+                                ui.label(RichText::new(format!("!  {error}")).size(12.5).color(pal().red));
                             });
                     }
 
@@ -3010,7 +3026,7 @@ impl PeakMatcherApp {
                             ui.label(
                                 RichText::new("仅更改注释字段时无需重新匹配；更改 m/z 列后需重新匹配")
                                     .size(11.5)
-                                    .color(MUTED),
+                                    .color(pal().muted),
                             );
                         });
                     });
@@ -3037,11 +3053,15 @@ impl PeakMatcherApp {
 
 impl eframe::App for PeakMatcherApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if crate::theme::is_dark() != self.dark {
+            crate::theme::set_dark(self.dark);
+            configure_style(ctx);
+        }
         let tolerance_open = self.tolerance_dialog.is_some();
         let alignment_open = self.alignment_dialog.is_some();
         let modal_open = tolerance_open || alignment_open;
         egui::CentralPanel::default()
-            .frame(Frame::default().fill(BG))
+            .frame(Frame::default().fill(pal().bg))
             .show(ctx, |ui| {
                 ScrollArea::vertical()
                     .id_salt("main_scroll")
@@ -3100,23 +3120,43 @@ fn install_fonts(ctx: &Context) {
 }
 
 fn configure_style(ctx: &Context) {
+    let p = pal();
     let mut style = (*ctx.style()).clone();
-    style.visuals = egui::Visuals::light();
-    style.visuals.panel_fill = BG;
-    style.visuals.window_fill = WHITE;
-    style.visuals.extreme_bg_color = WHITE;
-    style.visuals.faint_bg_color = Color32::from_rgb(246, 249, 251);
-    style.visuals.selection.bg_fill = ACCENT;
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, WHITE);
-    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    style.visuals = if p.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    style.visuals.panel_fill = p.bg;
+    style.visuals.window_fill = p.card;
+    style.visuals.extreme_bg_color = p.card;
+    style.visuals.faint_bg_color = p.faint;
+    style.visuals.hyperlink_color = p.accent;
+    style.visuals.selection.bg_fill = p.accent;
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, p.on_accent);
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
     style.visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
     style.visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
     style.visuals.widgets.active.corner_radius = CornerRadius::same(8);
     style.visuals.widgets.open.corner_radius = CornerRadius::same(8);
+    if p.dark {
+        // The default dark visuals use near-black widget fills; align them with
+        // the card/surface palette so inputs and combos sit on the cards.
+        let widgets = &mut style.visuals.widgets;
+        widgets.inactive.bg_fill = p.subtle;
+        widgets.inactive.weak_bg_fill = p.subtle;
+        widgets.hovered.bg_fill = p.subtle_hover;
+        widgets.hovered.weak_bg_fill = p.subtle_hover;
+        widgets.active.bg_fill = p.subtle_hover;
+        widgets.active.weak_bg_fill = p.subtle_hover;
+        widgets.open.bg_fill = p.subtle;
+        widgets.open.weak_bg_fill = p.subtle;
+        style.visuals.window_stroke = Stroke::new(1.0_f32, p.border);
+    }
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     style.spacing.interact_size.y = 30.0;
@@ -3136,22 +3176,22 @@ fn configure_style(ctx: &Context) {
 
 fn card_frame() -> Frame {
     Frame::default()
-        .fill(WHITE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(pal().card)
+        .stroke(Stroke::new(1.0_f32, pal().border))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(18))
         .shadow(Shadow {
             offset: [0, 2],
             blur: 8,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(15, 35, 55, 16),
+            color: pal().shadow_card,
         })
 }
 
 fn draw_logo(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(13), ACCENT);
+    painter.rect_filled(rect, CornerRadius::same(13), pal().accent);
     let s = size;
     let pts = vec![
         egui::pos2(rect.left() + s * 0.15, rect.top() + s * 0.68),
@@ -3161,12 +3201,68 @@ fn draw_logo(ui: &mut Ui, size: f32) {
         egui::pos2(rect.left() + s * 0.72, rect.top() + s * 0.52),
         egui::pos2(rect.left() + s * 0.85, rect.top() + s * 0.68),
     ];
-    painter.add(egui::Shape::line(pts, Stroke::new(s * 0.055, WHITE)));
+    painter.add(egui::Shape::line(pts, Stroke::new(s * 0.055, pal().on_accent)));
     painter.circle_filled(
         egui::pos2(rect.left() + s * 0.72, rect.top() + s * 0.52),
         s * 0.055,
-        Color32::from_rgb(255, 205, 100),
+        pal().logo_dot,
     );
+}
+
+/// Radial falloff built from concentric discs; cheaper than a gradient mesh and
+/// free of the hard edge a single translucent circle leaves behind.
+fn soft_glow(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32, strength: u8) {
+    const STEPS: u8 = 12;
+    for step in 0..STEPS {
+        let t = step as f32 / (STEPS - 1) as f32;
+        let r = radius * (1.0 - t * 0.94);
+        let alpha = (strength as f32 / STEPS as f32 * (0.5 + 1.5 * t)).round() as u8;
+        painter.circle_filled(
+            center,
+            r,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
+        );
+    }
+}
+
+/// Header chip that switches between the light and dark palette.
+fn theme_chip(ui: &mut Ui, dark: bool) -> bool {
+    let p = pal();
+    let label = if dark { "浅色模式" } else { "深色模式" };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(104.0, 30.0), Sense::click());
+    let painter = ui.painter_at(rect);
+    let bg = if response.hovered() {
+        p.accent_dark
+    } else {
+        p.header_chip_bg
+    };
+    painter.rect_filled(rect, CornerRadius::same(15), bg);
+
+    let center = egui::pos2(rect.left() + 18.0, rect.center().y);
+    if dark {
+        // Sun: filled disc with eight rays.
+        painter.circle_filled(center, 4.0, p.logo_dot);
+        for index in 0..8 {
+            let angle = index as f32 * std::f32::consts::TAU / 8.0;
+            let dir = egui::vec2(angle.cos(), angle.sin());
+            painter.line_segment(
+                [center + dir * 6.0, center + dir * 8.4],
+                Stroke::new(1.4_f32, p.logo_dot),
+            );
+        }
+    } else {
+        // Crescent moon: a disc with a background-coloured bite.
+        painter.circle_filled(center, 6.2, p.header_chip_fg);
+        painter.circle_filled(center + egui::vec2(2.8, -2.4), 5.4, bg);
+    }
+    painter.text(
+        egui::pos2(rect.left() + 32.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(12.0, FontFamily::Proportional),
+        p.header_chip_fg,
+    );
+    response.on_hover_text("切换浅色 / 深色主题").clicked()
 }
 
 fn step_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
@@ -3198,18 +3294,18 @@ fn primary_button(
 ) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.bg_fill = ACCENT;
-        widgets.inactive.weak_bg_fill = ACCENT;
+        widgets.inactive.bg_fill = pal().accent;
+        widgets.inactive.weak_bg_fill = pal().accent;
         widgets.inactive.bg_stroke = Stroke::NONE;
-        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, WHITE);
-        widgets.hovered.bg_fill = ACCENT_DARK;
-        widgets.hovered.weak_bg_fill = ACCENT_DARK;
+        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().on_accent);
+        widgets.hovered.bg_fill = pal().accent_dark;
+        widgets.hovered.weak_bg_fill = pal().accent_dark;
         widgets.hovered.bg_stroke = Stroke::NONE;
-        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, WHITE);
-        widgets.active.bg_fill = ACCENT_DARK;
-        widgets.active.weak_bg_fill = ACCENT_DARK;
+        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().on_accent);
+        widgets.active.bg_fill = pal().accent_dark;
+        widgets.active.weak_bg_fill = pal().accent_dark;
         widgets.active.bg_stroke = Stroke::NONE;
-        widgets.active.fg_stroke = Stroke::new(1.0_f32, WHITE);
+        widgets.active.fg_stroke = Stroke::new(1.0_f32, pal().on_accent);
         ui.add_enabled(
             enabled,
             Button::new(RichText::new(text).size(14.0).strong())
@@ -3223,14 +3319,14 @@ fn primary_button(
 fn secondary_button(ui: &mut Ui, text: &str, width: f32, height: f32) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.bg_fill = Color32::from_rgb(238, 243, 247);
-        widgets.inactive.weak_bg_fill = Color32::from_rgb(238, 243, 247);
-        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        widgets.hovered.bg_fill = Color32::from_rgb(226, 233, 239);
-        widgets.hovered.weak_bg_fill = Color32::from_rgb(226, 233, 239);
-        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(180, 194, 205));
-        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        widgets.inactive.bg_fill = pal().subtle;
+        widgets.inactive.weak_bg_fill = pal().subtle;
+        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
+        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().text);
+        widgets.hovered.bg_fill = pal().subtle_hover;
+        widgets.hovered.weak_bg_fill = pal().subtle_hover;
+        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().subtle_border);
+        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().text);
         ui.add(
             Button::new(RichText::new(text).size(13.5))
                 .corner_radius(CornerRadius::same(9))
@@ -3243,14 +3339,14 @@ fn secondary_button(ui: &mut Ui, text: &str, width: f32, height: f32) -> egui::R
 fn soft_button(ui: &mut Ui, text: &str, width: f32, height: f32) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.bg_fill = WHITE;
-        widgets.inactive.weak_bg_fill = WHITE;
-        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
-        widgets.hovered.bg_fill = ACCENT_SOFT;
-        widgets.hovered.weak_bg_fill = ACCENT_SOFT;
-        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+        widgets.inactive.bg_fill = pal().card;
+        widgets.inactive.weak_bg_fill = pal().card;
+        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
+        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
+        widgets.hovered.bg_fill = pal().accent_soft;
+        widgets.hovered.weak_bg_fill = pal().accent_soft;
+        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().accent);
+        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
         ui.add(
             Button::new(RichText::new(text).size(12.0).strong())
                 .corner_radius(CornerRadius::same(7))
@@ -3263,14 +3359,14 @@ fn soft_button(ui: &mut Ui, text: &str, width: f32, height: f32) -> egui::Respon
 fn outline_button(ui: &mut Ui, text: &str, width: f32, height: f32) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.bg_fill = ACCENT_SOFT;
-        widgets.inactive.weak_bg_fill = ACCENT_SOFT;
-        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(154, 214, 204));
-        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
-        widgets.hovered.bg_fill = Color32::from_rgb(207, 239, 233);
-        widgets.hovered.weak_bg_fill = Color32::from_rgb(207, 239, 233);
-        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+        widgets.inactive.bg_fill = pal().accent_soft;
+        widgets.inactive.weak_bg_fill = pal().accent_soft;
+        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().accent_border);
+        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
+        widgets.hovered.bg_fill = pal().accent_hover;
+        widgets.hovered.weak_bg_fill = pal().accent_hover;
+        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().accent);
+        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
         ui.add(
             Button::new(RichText::new(text).size(13.5).strong())
                 .corner_radius(CornerRadius::same(9))
@@ -3283,14 +3379,14 @@ fn outline_button(ui: &mut Ui, text: &str, width: f32, height: f32) -> egui::Res
 fn chip_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.bg_fill = WHITE;
-        widgets.inactive.weak_bg_fill = WHITE;
-        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        widgets.hovered.bg_fill = ACCENT_SOFT;
-        widgets.hovered.weak_bg_fill = ACCENT_SOFT;
-        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+        widgets.inactive.bg_fill = pal().card;
+        widgets.inactive.weak_bg_fill = pal().card;
+        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
+        widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().text);
+        widgets.hovered.bg_fill = pal().accent_soft;
+        widgets.hovered.weak_bg_fill = pal().accent_soft;
+        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().accent);
+        widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
         ui.add(
             Button::new(RichText::new(text).size(12.0))
                 .corner_radius(CornerRadius::same(16))
@@ -3304,8 +3400,8 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
     let text = format!("{} {}", label, count);
     if selected {
         ui.add(
-            Button::new(RichText::new(text).size(12.5).strong().color(WHITE))
-                .fill(ACCENT)
+            Button::new(RichText::new(text).size(12.5).strong().color(pal().on_accent))
+                .fill(pal().accent)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(16))
                 .min_size(Vec2::new(0.0, 30.0)),
@@ -3313,14 +3409,14 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
     } else {
         ui.scope(|ui| {
             let widgets = &mut ui.style_mut().visuals.widgets;
-            widgets.inactive.bg_fill = WHITE;
-            widgets.inactive.weak_bg_fill = WHITE;
-            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-            widgets.hovered.bg_fill = ACCENT_SOFT;
-            widgets.hovered.weak_bg_fill = ACCENT_SOFT;
-            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+            widgets.inactive.bg_fill = pal().card;
+            widgets.inactive.weak_bg_fill = pal().card;
+            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
+            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().text);
+            widgets.hovered.bg_fill = pal().accent_soft;
+            widgets.hovered.weak_bg_fill = pal().accent_soft;
+            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().accent);
+            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
             ui.add(
                 Button::new(RichText::new(text).size(12.5))
                     .corner_radius(CornerRadius::same(16))
@@ -3332,17 +3428,24 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
 }
 
 fn metric_card(ui: &mut Ui, label: &str, value: usize, hint: &str, color: Color32, soft: Color32) {
-    Frame::default()
-        .fill(WHITE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+    let p = pal();
+    let response = Frame::default()
+        .fill(p.card)
+        .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(14, 12))
+        .inner_margin(Margin::symmetric(16, 12))
+        .shadow(Shadow {
+            offset: [0, 2],
+            blur: 10,
+            spread: 0,
+            color: p.shadow_card,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.5, color);
-                ui.label(RichText::new(label).size(12.5).strong().color(MUTED));
+                ui.label(RichText::new(label).size(12.5).strong().color(p.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     Frame::default()
                         .fill(soft)
@@ -3360,6 +3463,17 @@ fn metric_card(ui: &mut Ui, label: &str, value: usize, hint: &str, color: Color3
                     .color(color),
             );
         });
+    // Accent strip along the leading edge; content keeps a 16 px inner margin
+    // so the strip never overlaps text.
+    let rect = response.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 1.0, rect.top() + 12.0),
+            egui::pos2(rect.left() + 4.0, rect.bottom() - 12.0),
+        ),
+        CornerRadius::same(2),
+        color,
+    );
 }
 
 fn metrics_row(ui: &mut Ui, summary: &MatchSummary) {
@@ -3374,32 +3488,32 @@ fn metrics_row(ui: &mut Ui, summary: &MatchSummary) {
             "实验记录",
             summary.total,
             "逐条匹配",
-            BLUE,
-            BLUE_SOFT,
+            pal().blue,
+            pal().blue_soft,
         );
         metric_card(
             &mut cols[1],
             "已匹配",
             summary.matched,
             &format!("命中率 {:.1}%", rate),
-            GREEN,
-            GREEN_SOFT,
+            pal().green,
+            pal().green_soft,
         );
         metric_card(
             &mut cols[2],
             "未匹配",
             summary.unmatched,
             "容差内无结果",
-            AMBER,
-            AMBER_SOFT,
+            pal().amber,
+            pal().amber_soft,
         );
         metric_card(
             &mut cols[3],
             "数值无效",
             summary.invalid,
             "m/z 缺失或 ≤ 0",
-            RED,
-            RED_SOFT,
+            pal().red,
+            pal().red_soft,
         );
     });
 }
@@ -3411,7 +3525,7 @@ fn mini_metric(ui: &mut Ui, label: &str, value: &str, fg: Color32, bg: Color32) 
         .inner_margin(Margin::symmetric(11, 7))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(11.5).color(MUTED));
+                ui.label(RichText::new(label).size(11.5).color(pal().muted));
                 ui.label(RichText::new(value).size(13.0).strong().color(fg));
             });
         });
@@ -3427,18 +3541,18 @@ fn input_block(
     unit: &str,
 ) {
     Frame::default()
-        .fill(WHITE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(pal().card)
+        .stroke(Stroke::new(1.0_f32, pal().border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(label).size(12.5).strong().color(TEXT));
+            ui.label(RichText::new(label).size(12.5).strong().color(pal().text));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let response = Frame::default()
-                    .fill(Color32::from_rgb(246, 249, 251))
-                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .fill(pal().faint)
+                    .stroke(Stroke::new(1.0_f32, pal().border))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(8, 4))
                     .show(ui, |ui| {
@@ -3451,11 +3565,11 @@ fn input_block(
                                 .desired_width(126.0),
                         )
                     });
-                ui.label(RichText::new(unit).size(12.5).color(MUTED));
+                ui.label(RichText::new(unit).size(12.5).color(pal().muted));
                 response.inner
             });
             ui.add_space(2.0);
-            ui.add(Label::new(RichText::new(helper).size(11.0).color(MUTED)).wrap());
+            ui.add(Label::new(RichText::new(helper).size(11.0).color(pal().muted)).wrap());
         });
 }
 
@@ -3466,57 +3580,57 @@ fn empty_state(ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(14.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 22.0, ACCENT_SOFT);
+            ui.painter().circle_filled(rect.center(), 22.0, pal().accent_soft);
             let painter = ui.painter();
             painter.line_segment(
                 [
                     egui::pos2(rect.left() + 12.0, rect.bottom() - 15.0),
                     egui::pos2(rect.left() + 19.0, rect.bottom() - 15.0),
                 ],
-                Stroke::new(2.4_f32, ACCENT_DARK),
+                Stroke::new(2.4_f32, pal().accent_dark),
             );
             painter.line_segment(
                 [
                     egui::pos2(rect.left() + 19.0, rect.bottom() - 15.0),
                     egui::pos2(rect.left() + 24.0, rect.top() + 12.0),
                 ],
-                Stroke::new(2.4_f32, ACCENT_DARK),
+                Stroke::new(2.4_f32, pal().accent_dark),
             );
             painter.line_segment(
                 [
                     egui::pos2(rect.left() + 24.0, rect.top() + 12.0),
                     egui::pos2(rect.left() + 30.0, rect.bottom() - 12.0),
                 ],
-                Stroke::new(2.4_f32, ACCENT_DARK),
+                Stroke::new(2.4_f32, pal().accent_dark),
             );
             painter.line_segment(
                 [
                     egui::pos2(rect.left() + 30.0, rect.bottom() - 12.0),
                     egui::pos2(rect.left() + 34.0, rect.bottom() - 17.0),
                 ],
-                Stroke::new(2.4_f32, ACCENT_DARK),
+                Stroke::new(2.4_f32, pal().accent_dark),
             );
             ui.add_space(8.0);
             ui.label(
                 RichText::new("还没有匹配结果")
                     .size(17.0)
                     .strong()
-                    .color(TEXT),
+                    .color(pal().text),
             );
             ui.label(
                 RichText::new("依次导入实验数据与数据库 CSV，再点击「设置容差并匹配」；结果可切换表格 / 可视化 / 分子量分类三种视图。")
                     .size(13.0)
-                    .color(MUTED),
+                    .color(pal().muted),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let width = 800.0;
                 let pad = ((ui.available_width() - width) / 2.0).max(0.0);
                 ui.add_space(pad);
-                pill(ui, "① 导入实验 CSV", ACCENT_DARK, ACCENT_SOFT);
-                pill(ui, "② 导入数据库 CSV", ACCENT_DARK, ACCENT_SOFT);
-                pill(ui, "③ 设置 ppm / Da 容差并匹配", ACCENT_DARK, ACCENT_SOFT);
-                pill(ui, "④ 查看图表与分类并导出", ACCENT_DARK, ACCENT_SOFT);
+                pill(ui, "① 导入实验 CSV", pal().accent_dark, pal().accent_soft);
+                pill(ui, "② 导入数据库 CSV", pal().accent_dark, pal().accent_soft);
+                pill(ui, "③ 设置 ppm / Da 容差并匹配", pal().accent_dark, pal().accent_soft);
+                pill(ui, "④ 查看图表与分类并导出", pal().accent_dark, pal().accent_soft);
             });
         });
     });
@@ -3533,7 +3647,7 @@ fn render_results_table(
 ) -> Option<usize> {
     if visible.is_empty() {
         Frame::default()
-            .fill(Color32::from_rgb(246, 249, 251))
+            .fill(pal().faint)
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(16, 26))
             .show(ui, |ui| {
@@ -3542,7 +3656,7 @@ fn render_results_table(
                     ui.label(
                         RichText::new("当前筛选条件下没有记录（可清除加合态 / 类别 / 目标范围筛选）")
                             .size(13.5)
-                            .color(MUTED),
+                            .color(pal().muted),
                     );
                 });
             });
@@ -3584,7 +3698,7 @@ fn render_results_table(
                 "数据库命中摘要".into(),
             ] {
                 header.col(|ui| {
-                    ui.label(RichText::new(title).size(12.0).strong().color(MUTED));
+                    ui.label(RichText::new(title).size(12.0).strong().color(pal().muted));
                 });
             }
         })
@@ -3606,7 +3720,7 @@ fn render_results_table(
                     ui.label(
                         RichText::new(format!("{}", result_index + 1))
                             .size(12.5)
-                            .color(MUTED),
+                            .color(pal().muted),
                     );
                 });
                 row.col(|ui| {
@@ -3614,13 +3728,13 @@ fn render_results_table(
                         .experimental_mz
                         .map(|v| format!("{:.4}", v))
                         .unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(text).size(13.0).color(TEXT));
+                    ui.label(RichText::new(text).size(13.0).color(pal().text));
                 });
                 row.col(|ui| {
                     let (color, bg) = match result.status {
-                        MatchStatus::Matched => (GREEN, GREEN_SOFT),
-                        MatchStatus::NotMatched => (AMBER, AMBER_SOFT),
-                        MatchStatus::InvalidValue => (RED, RED_SOFT),
+                        MatchStatus::Matched => (pal().green, pal().green_soft),
+                        MatchStatus::NotMatched => (pal().amber, pal().amber_soft),
+                        MatchStatus::InvalidValue => (pal().red, pal().red_soft),
                     };
                     Frame::default()
                         .fill(bg)
@@ -3640,7 +3754,7 @@ fn render_results_table(
                         .db_mz
                         .map(|v| format!("{:.4}", v))
                         .unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(text).size(13.0).color(TEXT));
+                    ui.label(RichText::new(text).size(13.0).color(pal().text));
                 });
                 row.col(|ui| {
                     let error = result.error_in(unit);
@@ -3652,12 +3766,12 @@ fn render_results_table(
                     let color = error
                         .map(|value| {
                             if value >= 0.0 {
-                                BLUE
+                                pal().blue
                             } else {
-                                Color32::from_rgb(125, 76, 180)
+                                pal().purple
                             }
                         })
-                        .unwrap_or(MUTED);
+                        .unwrap_or(pal().muted);
                     ui.label(RichText::new(text).size(12.5).strong().color(color));
                 });
                 row.col(|ui| {
@@ -3673,7 +3787,7 @@ fn render_results_table(
                                 RichText::new(text)
                                     .size(12.0)
                                     .strong()
-                                    .color(if mismatch { AMBER } else { ACCENT_DARK }),
+                                    .color(if mismatch { pal().amber } else { pal().accent_dark }),
                             );
                             if mismatch {
                                 response.on_hover_text(format!(
@@ -3684,7 +3798,7 @@ fn render_results_table(
                             }
                         }
                         None => {
-                            ui.label(RichText::new("—").size(12.5).color(MUTED));
+                            ui.label(RichText::new("—").size(12.5).color(pal().muted));
                         }
                     }
                 });
@@ -3692,23 +3806,23 @@ fn render_results_table(
                     let text = recommendation
                         .map(|rec| format!("{:.1}%", rec.probability))
                         .unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(text).size(12.0).color(TEXT));
+                    ui.label(RichText::new(text).size(12.0).color(pal().text));
                 });
                 row.col(|ui| {
                     let text = class_label.unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(text).size(12.0).color(BLUE));
+                    ui.label(RichText::new(text).size(12.0).color(pal().blue));
                 });
                 row.col(|ui| {
                     let text = db_row
                         .map(|row| format!("{}", row + 1))
                         .unwrap_or_else(|| "—".into());
-                    ui.label(RichText::new(text).size(12.5).color(MUTED));
+                    ui.label(RichText::new(text).size(12.5).color(pal().muted));
                 });
                 row.col(|ui| {
                     let text = db_row
                         .map(|row| db_brief(db_table, row))
                         .unwrap_or_else(|| "—".into());
-                    ui.add(Label::new(RichText::new(text).size(12.5).color(TEXT)).truncate());
+                    ui.add(Label::new(RichText::new(text).size(12.5).color(pal().text)).truncate());
                 });
 
                 let response = row.response();
@@ -3725,8 +3839,8 @@ fn render_results_table(
 fn tab_button(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     if selected {
         ui.add(
-            Button::new(RichText::new(text).size(13.0).strong().color(WHITE))
-                .fill(ACCENT)
+            Button::new(RichText::new(text).size(13.0).strong().color(pal().on_accent))
+                .fill(pal().accent)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(9))
                 .min_size(Vec2::new(104.0, 34.0)),
@@ -3734,14 +3848,14 @@ fn tab_button(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     } else {
         ui.scope(|ui| {
             let widgets = &mut ui.style_mut().visuals.widgets;
-            widgets.inactive.bg_fill = WHITE;
-            widgets.inactive.weak_bg_fill = WHITE;
-            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-            widgets.hovered.bg_fill = ACCENT_SOFT;
-            widgets.hovered.weak_bg_fill = ACCENT_SOFT;
-            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+            widgets.inactive.bg_fill = pal().card;
+            widgets.inactive.weak_bg_fill = pal().card;
+            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
+            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().text);
+            widgets.hovered.bg_fill = pal().accent_soft;
+            widgets.hovered.weak_bg_fill = pal().accent_soft;
+            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().accent);
+            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
             ui.add(
                 Button::new(RichText::new(text).size(13.0))
                     .corner_radius(CornerRadius::same(9))
@@ -3755,8 +3869,8 @@ fn tab_button(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
 fn unit_chip(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     if selected {
         ui.add(
-            Button::new(RichText::new(text).size(12.5).strong().color(WHITE))
-                .fill(ACCENT)
+            Button::new(RichText::new(text).size(12.5).strong().color(pal().on_accent))
+                .fill(pal().accent)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(16))
                 .min_size(Vec2::new(56.0, 30.0)),
@@ -3764,14 +3878,14 @@ fn unit_chip(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     } else {
         ui.scope(|ui| {
             let widgets = &mut ui.style_mut().visuals.widgets;
-            widgets.inactive.bg_fill = WHITE;
-            widgets.inactive.weak_bg_fill = WHITE;
-            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-            widgets.hovered.bg_fill = ACCENT_SOFT;
-            widgets.hovered.weak_bg_fill = ACCENT_SOFT;
-            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ACCENT_DARK);
+            widgets.inactive.bg_fill = pal().card;
+            widgets.inactive.weak_bg_fill = pal().card;
+            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal().border);
+            widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal().text);
+            widgets.hovered.bg_fill = pal().accent_soft;
+            widgets.hovered.weak_bg_fill = pal().accent_soft;
+            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().accent);
+            widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal().accent_dark);
             ui.add(
                 Button::new(RichText::new(text).size(12.5))
                     .corner_radius(CornerRadius::same(16))
@@ -3791,8 +3905,8 @@ fn text_metric_card(
     soft: Color32,
 ) {
     Frame::default()
-        .fill(WHITE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(pal().card)
+        .stroke(Stroke::new(1.0_f32, pal().border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
@@ -3800,7 +3914,7 @@ fn text_metric_card(
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.5, color);
-                ui.label(RichText::new(label).size(12.5).strong().color(MUTED));
+                ui.label(RichText::new(label).size(12.5).strong().color(pal().muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     Frame::default()
                         .fill(soft)

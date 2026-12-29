@@ -39,16 +39,35 @@ def selected_tab_x(arr) -> int | None:
 def main():
     # 1. Import fixtures.
     step("import fixtures")
-    s.import_file(300, 288, str(FIX / "experiment_demo.csv"), "选择实验数据 CSV")
+    buttons = sorted(p.wide_soft_buttons(p.grab()), key=lambda b: b[0])
+    if len(buttons) < 2:
+        raise RuntimeError(f"import buttons not found: {buttons}")
+    exp_box = buttons[0]
+    s.import_file(
+        (exp_box[0] + exp_box[2]) // 2,
+        (exp_box[1] + exp_box[3]) // 2,
+        str(FIX / "experiment_demo.csv"),
+        "选择实验数据 CSV",
+    )
     time.sleep(0.8)
-    s.import_file(925, 334, str(FIX / "database_demo.csv"), "选择数据库 CSV")
+    # The experiment card grows once loaded, so re-detect the remaining button.
+    remaining = sorted(p.wide_soft_buttons(p.grab()), key=lambda b: b[0])
+    if not remaining:
+        raise RuntimeError("database import button not found")
+    db_box = remaining[-1]
+    s.import_file(
+        (db_box[0] + db_box[2]) // 2,
+        (db_box[1] + db_box[3]) // 2,
+        str(FIX / "database_demo.csv"),
+        "选择数据库 CSV",
+    )
     time.sleep(2.0)
     p.grab("70_loaded.png")
 
     # 2. Tolerance dialog: ppm -> Da -> ppm, then confirm.
     step("tolerance dialog: ppm -> Da -> ppm")
     arr = p.grab("_probe_btn.png")
-    box = p.find_button(arr, 6000, 9000, x0=900)
+    box = p.find_button(arr, 6000, 9000, x0=900, y0=170)
     if box is None:
         raise RuntimeError("tolerance button not found")
     p.click_box(box, wait=1.0)
@@ -65,7 +84,7 @@ def main():
 
     # 3. Table tab: scroll until the export button (bottom of table card) is visible.
     step("table tab + annotated export")
-    export_box = p.scroll_until(lambda a: p.find_button(a, 3000, 6000, x0=800), direction=-1)
+    export_box = p.scroll_until(lambda a: p.find_button(a, 3000, 6000, x0=800, y0=170), direction=-1)
     if export_box is None:
         raise RuntimeError("export button not found")
     p.grab("74_table.png")
@@ -118,7 +137,7 @@ def main():
     # Bars are ordered by share: [M+H, M+Na, M-H, M+K]; click the M+Na bar.
     p.click_box(bars[1], wait=1.8)
     arr = p.grab("82_filtered_adduct.png")
-    assert p.find_button(arr, 3000, 6000, x0=800) is not None, (
+    assert p.find_button(arr, 3000, 6000, x0=800, y0=170) is not None, (
         "clicking an adduct bar should switch to the table tab"
     )
     p.scroll_top()

@@ -35,13 +35,22 @@ def grab(name: str | None = None) -> np.ndarray:
 
 def teal_boxes(arr: np.ndarray, y0: int = 0, y1: int | None = None, min_area: int = 500):
     """Bounding boxes (x0, y0, x1, y1, area) of filled teal widgets."""
-    m = (
+    light = (
         (arr[:, :, 0] < 60)
         & (arr[:, :, 1] > 110)
         & (arr[:, :, 1] < 180)
         & (arr[:, :, 2] > 100)
         & (arr[:, :, 2] < 165)
     )
+    dark = (
+        (arr[:, :, 0] > 30)
+        & (arr[:, :, 0] < 70)
+        & (arr[:, :, 1] > 170)
+        & (arr[:, :, 1] < 205)
+        & (arr[:, :, 2] > 155)
+        & (arr[:, :, 2] < 195)
+    )
+    m = light | dark
     lab, _ = ndimage.label(m)
     boxes = []
     for idx, sl in enumerate(ndimage.find_objects(lab), start=1):
@@ -159,10 +168,20 @@ def click_tab(tab_index: int, wait: float = 1.2):
     s.click_rel(x, y, wait=wait)
 
 
-def find_button(arr: np.ndarray, min_area: int = 3000, max_area: int = 9000, x0: int = 0):
-    """Find the topmost filled teal button within an area range."""
+def find_button(
+    arr: np.ndarray,
+    min_area: int = 3000,
+    max_area: int = 9000,
+    x0: int = 0,
+    y0: int = 0,
+):
+    """Find the topmost filled teal button within an area range.
+
+    ``y0`` skips the header banner, whose decorative glow can also read as a
+    teal block.
+    """
     for bx0, by0, bx1, by1, area in teal_boxes(arr, min_area=min_area):
-        if area <= max_area and bx0 >= x0 and (bx1 - bx0) >= 100:
+        if area <= max_area and bx0 >= x0 and by0 >= y0 and (bx1 - bx0) >= 100:
             return (bx0, by0, bx1, by1, area)
     return None
 
@@ -268,3 +287,50 @@ def save_dialog(path: str, expected_title: str | None = None):
             break
     time.sleep(1.0)
     return os.path.exists(path)
+
+
+def wide_soft_buttons(
+    arr: np.ndarray,
+    min_width: int = 200,
+    y0: int = 0,
+    y1: int | None = None,
+    min_height: int = 20,
+    max_band: int = 520,
+):
+    """Boxes (x0, y0, x1, y1, area) of wide accent-soft filled buttons.
+
+    Column coverage is used instead of row runs because the button label splits
+    each row into short runs. Used to locate the empty-state import buttons
+    without hard-coded coordinates that drift when the layout changes.
+    """
+    limit = min(arr.shape[0], max_band) if y1 is None else min(y1, arr.shape[0])
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    # Accept the resting (226,246,242) and hovered (207,239,233) fills so a
+    # pointer left on a button does not hide it. Tolerance is tight enough to
+    # exclude the green notice banner (228,247,239).
+    resting = (np.abs(r - 226) <= 2) & (np.abs(g - 246) <= 2) & (np.abs(b - 242) <= 2)
+    hovered = (np.abs(r - 207) <= 2) & (np.abs(g - 239) <= 2) & (np.abs(b - 233) <= 2)
+    m = resting | hovered
+    band = m[y0:limit]
+    columns = np.where(band.sum(axis=0) >= min_height)[0]
+    if columns.size == 0:
+        return []
+    runs: list[tuple[int, int]] = []
+    start = prev = int(columns[0])
+    for x in columns[1:]:
+        x = int(x)
+        if x - prev > 12:
+            runs.append((start, prev))
+            start = x
+        prev = x
+    runs.append((start, prev))
+    boxes = []
+    for x0, x1 in runs:
+        if x1 - x0 < min_width:
+            continue
+        coverage = band[:, x0 : x1 + 1].sum(axis=1) / float(x1 - x0 + 1)
+        ys = np.where(coverage >= 0.5)[0]
+        if ys.size < min_height:
+            continue
+        boxes.append((x0, y0 + int(ys[0]), x1, y0 + int(ys[-1]), (x1 - x0) * (int(ys[-1]) - int(ys[0]))))
+    return boxes

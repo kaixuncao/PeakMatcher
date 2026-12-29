@@ -1,6 +1,6 @@
 [package]
 name = "peak_matcher"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Offline MS annotation desktop tool: ppm/Da nearest match, molecular-weight classes, adduct recommendation and interactive charts"
 license = "MIT"

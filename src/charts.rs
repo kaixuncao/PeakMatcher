@@ -4,23 +4,13 @@
 //! release binary and lets hover/click interactions share the app's palette.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response, Sense,
+    self, Align2, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Response, Sense,
     Stroke, Ui, Vec2,
 };
 
 use peak_matcher::{AdductAggregate, Tolerance};
+use crate::theme::pal;
 
-const TEXT: Color32 = Color32::from_rgb(24, 42, 58);
-const MUTED: Color32 = Color32::from_rgb(96, 114, 130);
-const BORDER: Color32 = Color32::from_rgb(220, 229, 236);
-const GRID: Color32 = Color32::from_rgb(235, 241, 245);
-const PLOT_BG: Color32 = Color32::from_rgb(249, 252, 253);
-const ACCENT: Color32 = Color32::from_rgb(13, 148, 136);
-const ACCENT_DARK: Color32 = Color32::from_rgb(9, 113, 105);
-const GREEN: Color32 = Color32::from_rgb(16, 140, 100);
-const BLUE: Color32 = Color32::from_rgb(45, 105, 190);
-const PURPLE: Color32 = Color32::from_rgb(125, 76, 180);
-const AMBER: Color32 = Color32::from_rgb(176, 108, 8);
 
 #[derive(Debug, Clone, Copy)]
 pub struct PeakPoint {
@@ -40,6 +30,16 @@ pub struct ErrorPoint {
 pub struct RangeCurveResult {
     /// Range of the clicked histogram bin, if the user clicked the curve.
     pub clicked_range: Option<(f64, f64)>,
+}
+
+/// Bars read better with only their top corners rounded.
+fn top_rounded(radius: u8) -> CornerRadius {
+    CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: 0,
+        se: 0,
+    }
 }
 
 fn font(size: f32) -> FontId {
@@ -183,13 +183,13 @@ fn plot_rect(rect: Rect, left: f32, top: f32, right: f32, bottom: f32) -> Rect {
 fn draw_empty_chart(ui: &mut Ui, height: f32, message: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(10), PLOT_BG);
+    painter.rect_filled(rect, CornerRadius::same(10), pal().plot_bg);
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         message,
         font(13.0),
-        MUTED,
+        pal().muted,
     );
 }
 
@@ -212,7 +212,7 @@ pub fn draw_range_curve(
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(10), PLOT_BG);
+    painter.rect_filled(rect, CornerRadius::same(10), pal().plot_bg);
     let plot = plot_rect(rect, 56.0, 26.0, 14.0, 30.0);
     let plot_painter = ui.painter_at(plot);
 
@@ -232,13 +232,13 @@ pub fn draw_range_curve(
     }
     let max_count = all_counts.iter().copied().max().unwrap_or(0);
     if max_count == 0 {
-        painter.rect_filled(rect, CornerRadius::same(10), PLOT_BG);
+        painter.rect_filled(rect, CornerRadius::same(10), pal().plot_bg);
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
             "目标范围内没有有效的实验 m/z",
             font(13.0),
-            MUTED,
+            pal().muted,
         );
         return RangeCurveResult { clicked_range: None };
     }
@@ -249,14 +249,14 @@ pub fn draw_range_curve(
         let y = map_y(tick, 0.0, y_max, plot.top(), plot.bottom());
         painter.line_segment(
             [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
-            Stroke::new(1.0_f32, GRID),
+            Stroke::new(1.0_f32, pal().grid),
         );
         painter.text(
             Pos2::new(plot.left() - 8.0, y),
             Align2::RIGHT_CENTER,
             format!("{:.0}", tick),
             mono(10.5),
-            MUTED,
+            pal().muted,
         );
     }
     // X ticks.
@@ -264,14 +264,14 @@ pub fn draw_range_curve(
         let x = map_x(tick, min, max, plot.left(), plot.right());
         painter.line_segment(
             [Pos2::new(x, plot.bottom()), Pos2::new(x, plot.bottom() + 4.0)],
-            Stroke::new(1.0_f32, BORDER),
+            Stroke::new(1.0_f32, pal().border),
         );
         painter.text(
             Pos2::new(x, plot.bottom() + 8.0),
             Align2::CENTER_TOP,
             tick_label(tick, max - min),
             mono(10.5),
-            MUTED,
+            pal().muted,
         );
     }
     painter.text(
@@ -279,7 +279,7 @@ pub fn draw_range_curve(
         Align2::RIGHT_CENTER,
         "m/z",
         font(10.5),
-        MUTED,
+        pal().muted,
     );
 
     let bin_px = plot.width() / bin_count as f32;
@@ -301,7 +301,7 @@ pub fn draw_range_curve(
                 Pos2::new(x0 + bin_px, plot.bottom()),
             ),
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(13, 148, 136, 16),
+            pal().accent_rgba(16),
         );
     }
 
@@ -312,8 +312,8 @@ pub fn draw_range_curve(
         let all_y = map_y(all_counts[index] as f64, 0.0, y_max, plot.top(), plot.bottom());
         plot_painter.rect_filled(
             Rect::from_min_max(Pos2::new(x0, all_y), Pos2::new(x1, plot.bottom())),
-            CornerRadius::same(2),
-            Color32::from_rgba_unmultiplied(13, 148, 136, 38),
+            top_rounded(3),
+            pal().accent_rgba(38),
         );
         if matched_counts[index] > 0 {
             let matched_y = map_y(
@@ -328,8 +328,8 @@ pub fn draw_range_curve(
                     Pos2::new(x0 + bin_px * 0.18, matched_y),
                     Pos2::new(x1 - bin_px * 0.18, plot.bottom()),
                 ),
-                CornerRadius::same(2),
-                Color32::from_rgba_unmultiplied(16, 140, 100, 130),
+                top_rounded(3),
+                pal().green_rgba(130),
             );
         }
     }
@@ -343,9 +343,24 @@ pub fn draw_range_curve(
         })
         .collect();
     if all_points.len() >= 2 {
+        // Soft area under the curve, drawn as one convex quad per segment so
+        // the non-convex outline never needs triangulation.
+        for pair in all_points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            plot_painter.add(egui::Shape::convex_polygon(
+                vec![
+                    a,
+                    b,
+                    Pos2::new(b.x, plot.bottom()),
+                    Pos2::new(a.x, plot.bottom()),
+                ],
+                pal().accent_rgba(22),
+                Stroke::NONE,
+            ));
+        }
         plot_painter.add(egui::Shape::line(
             all_points.clone(),
-            Stroke::new(2.0_f32, ACCENT),
+            Stroke::new(2.0_f32, pal().accent),
         ));
     }
     let matched_points: Vec<Pos2> = (0..bin_count)
@@ -364,12 +379,12 @@ pub fn draw_range_curve(
     if matched_points.len() >= 2 {
         plot_painter.add(egui::Shape::line(
             matched_points.clone(),
-            Stroke::new(2.0_f32, GREEN),
+            Stroke::new(2.0_f32, pal().green),
         ));
     }
     for (index, point) in matched_points.iter().enumerate() {
         if matched_counts[index] > 0 {
-            plot_painter.circle_filled(*point, 3.0, GREEN);
+            plot_painter.circle_filled(*point, 3.0, pal().green);
         }
     }
 
@@ -381,7 +396,7 @@ pub fn draw_range_curve(
             Pos2::new(legend_x, legend_y),
             Pos2::new(legend_x + 18.0, legend_y),
         ],
-        Stroke::new(2.5_f32, ACCENT),
+        Stroke::new(2.5_f32, pal().accent),
     );
     legend_x += 24.0;
     painter.text(
@@ -389,7 +404,7 @@ pub fn draw_range_curve(
         Align2::LEFT_CENTER,
         "全部实验峰",
         font(11.0),
-        MUTED,
+        pal().muted,
     );
     legend_x += 76.0;
     painter.line_segment(
@@ -397,7 +412,7 @@ pub fn draw_range_curve(
             Pos2::new(legend_x, legend_y),
             Pos2::new(legend_x + 18.0, legend_y),
         ],
-        Stroke::new(2.5_f32, GREEN),
+        Stroke::new(2.5_f32, pal().green),
     );
     legend_x += 24.0;
     painter.text(
@@ -405,7 +420,7 @@ pub fn draw_range_curve(
         Align2::LEFT_CENTER,
         "已匹配",
         font(11.0),
-        MUTED,
+        pal().muted,
     );
 
     let hovered = hovered_bin.map(|index| {
@@ -453,7 +468,7 @@ pub fn draw_error_scatter(
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(10), PLOT_BG);
+    painter.rect_filled(rect, CornerRadius::same(10), pal().plot_bg);
     let plot = plot_rect(rect, 60.0, 28.0, 16.0, 30.0);
     let plot_painter = ui.painter_at(plot);
 
@@ -480,34 +495,34 @@ pub fn draw_error_scatter(
             Pos2::new(plot.right(), band_bottom.min(plot.bottom())),
         ),
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(16, 140, 100, 24),
+        pal().green_rgba(24),
     );
     for tick in ticks(y_min, y_max, 4) {
         let y = map_y(tick, y_min, y_max, plot.top(), plot.bottom());
         painter.line_segment(
             [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
-            Stroke::new(1.0_f32, GRID),
+            Stroke::new(1.0_f32, pal().grid),
         );
         painter.text(
             Pos2::new(plot.left() - 8.0, y),
             Align2::RIGHT_CENTER,
             tick_label(tick, y_max - y_min),
             mono(10.5),
-            MUTED,
+            pal().muted,
         );
     }
     for tick in ticks(min, max, 4) {
         let x = map_x(tick, min, max, plot.left(), plot.right());
         painter.line_segment(
             [Pos2::new(x, plot.bottom()), Pos2::new(x, plot.bottom() + 4.0)],
-            Stroke::new(1.0_f32, BORDER),
+            Stroke::new(1.0_f32, pal().border),
         );
         painter.text(
             Pos2::new(x, plot.bottom() + 8.0),
             Align2::CENTER_TOP,
             tick_label(tick, max - min),
             mono(10.5),
-            MUTED,
+            pal().muted,
         );
     }
     painter.text(
@@ -515,14 +530,14 @@ pub fn draw_error_scatter(
         Align2::RIGHT_CENTER,
         "实验 m/z",
         font(10.5),
-        MUTED,
+        pal().muted,
     );
     painter.text(
         Pos2::new(plot.left() - 52.0, rect.top() + 12.0),
         Align2::LEFT_CENTER,
         format!("误差 ({})", unit.label()),
         font(10.5),
-        MUTED,
+        pal().muted,
     );
 
     // Zero line and tolerance bounds.
@@ -532,12 +547,12 @@ pub fn draw_error_scatter(
             &plot_painter,
             Pos2::new(plot.left(), zero_y),
             Pos2::new(plot.right(), zero_y),
-            Stroke::new(1.0_f32, Color32::from_rgb(170, 186, 198)),
+            Stroke::new(1.0_f32, pal().axis),
             4.0,
             3.0,
         );
     }
-    for (bound, color) in [(tolerance.upper, GREEN), (tolerance.lower, GREEN)] {
+    for (bound, color) in [(tolerance.upper, pal().green), (tolerance.lower, pal().green)] {
         let y = map_y(bound, y_min, y_max, plot.top(), plot.bottom());
         if y >= plot.top() && y <= plot.bottom() {
             dashed_line(
@@ -557,12 +572,12 @@ pub fn draw_error_scatter(
     for point in &visible {
         let x = map_x(point.mz, min, max, plot.left(), plot.right());
         let y = map_y(point.error, y_min, y_max, plot.top(), plot.bottom());
-        let color = if point.error >= 0.0 { BLUE } else { PURPLE };
+        let color = if point.error >= 0.0 { pal().blue } else { pal().purple };
         plot_painter.circle_filled(Pos2::new(x, y), 4.2, color);
         plot_painter.circle_stroke(
             Pos2::new(x, y),
             4.2,
-            Stroke::new(1.0_f32, Color32::WHITE),
+            Stroke::new(1.0_f32, pal().plot_bg),
         );
         if let Some(pointer) = pointer {
             let dist = ((pointer.x - x).powi(2) + (pointer.y - y).powi(2)).sqrt();
@@ -585,7 +600,7 @@ pub fn draw_error_scatter(
         {
             let x = map_x(point.mz, min, max, plot.left(), plot.right());
             let y = map_y(point.error, y_min, y_max, plot.top(), plot.bottom());
-            plot_painter.circle_stroke(Pos2::new(x, y), 8.0, Stroke::new(1.6_f32, ACCENT_DARK));
+            plot_painter.circle_stroke(Pos2::new(x, y), 8.0, Stroke::new(1.6_f32, pal().accent_dark));
         }
     }
     // Legend for tolerance band (top-right, clear of the y-axis title).
@@ -595,7 +610,7 @@ pub fn draw_error_scatter(
         Align2::RIGHT_CENTER,
         "容差带",
         font(11.0),
-        MUTED,
+        pal().muted,
     );
     painter.rect_filled(
         Rect::from_min_max(
@@ -603,7 +618,7 @@ pub fn draw_error_scatter(
             Pos2::new(legend_right - 38.0, rect.top() + 17.0),
         ),
         CornerRadius::same(2),
-        Color32::from_rgba_unmultiplied(16, 140, 100, 70),
+        pal().green_rgba(70),
     );
 
     let response = hover_text(response, hovered.as_ref().map(|(_, _, text)| text.clone()));
@@ -630,7 +645,7 @@ pub fn draw_error_histogram(
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(10), PLOT_BG);
+    painter.rect_filled(rect, CornerRadius::same(10), pal().plot_bg);
     let plot = plot_rect(rect, 52.0, 28.0, 14.0, 30.0);
     let plot_painter = ui.painter_at(plot);
 
@@ -667,35 +682,35 @@ pub fn draw_error_histogram(
             Pos2::new(band_right.min(plot.right()), plot.bottom()),
         ),
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(16, 140, 100, 20),
+        pal().green_rgba(20),
     );
 
     for tick in ticks(0.0, y_max, 3) {
         let y = map_y(tick, 0.0, y_max, plot.top(), plot.bottom());
         painter.line_segment(
             [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
-            Stroke::new(1.0_f32, GRID),
+            Stroke::new(1.0_f32, pal().grid),
         );
         painter.text(
             Pos2::new(plot.left() - 8.0, y),
             Align2::RIGHT_CENTER,
             format!("{:.0}", tick),
             mono(10.5),
-            MUTED,
+            pal().muted,
         );
     }
     for tick in ticks(x_min, x_max, 4) {
         let x = map_x(tick, x_min, x_max, plot.left(), plot.right());
         painter.line_segment(
             [Pos2::new(x, plot.bottom()), Pos2::new(x, plot.bottom() + 4.0)],
-            Stroke::new(1.0_f32, BORDER),
+            Stroke::new(1.0_f32, pal().border),
         );
         painter.text(
             Pos2::new(x, plot.bottom() + 8.0),
             Align2::CENTER_TOP,
             tick_label(tick, x_max - x_min),
             mono(10.5),
-            MUTED,
+            pal().muted,
         );
     }
     painter.text(
@@ -703,14 +718,14 @@ pub fn draw_error_histogram(
         Align2::RIGHT_CENTER,
         format!("误差 ({})", unit.label()),
         font(10.5),
-        MUTED,
+        pal().muted,
     );
     painter.text(
         Pos2::new(plot.left() - 42.0, rect.top() + 12.0),
         Align2::LEFT_CENTER,
         "峰数量",
         font(10.5),
-        MUTED,
+        pal().muted,
     );
 
     let pointer = response.hover_pos();
@@ -732,13 +747,13 @@ pub fn draw_error_histogram(
         let x1 = x0 + bin_px - 3.0;
         let y = map_y(counts[index] as f64, 0.0, y_max, plot.top(), plot.bottom());
         let color = if hovered_bin == Some(index) {
-            ACCENT_DARK
+            pal().accent_dark
         } else {
-            Color32::from_rgba_unmultiplied(13, 148, 136, 170)
+            pal().accent_rgba(170)
         };
         plot_painter.rect_filled(
             Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, plot.bottom())),
-            CornerRadius::same(2),
+            top_rounded(3),
             color,
         );
     }
@@ -749,7 +764,7 @@ pub fn draw_error_histogram(
                 &plot_painter,
                 Pos2::new(x, plot.top()),
                 Pos2::new(x, plot.bottom()),
-                Stroke::new(1.2_f32, GREEN),
+                Stroke::new(1.2_f32, pal().green),
                 6.0,
                 4.0,
             );
@@ -775,14 +790,7 @@ pub fn draw_adduct_bars(ui: &mut Ui, items: &[AdductAggregate]) -> Option<String
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     let painter = ui.painter_at(rect);
-    let palette = [
-        Color32::from_rgb(13, 148, 136),
-        Color32::from_rgb(45, 163, 152),
-        Color32::from_rgb(83, 180, 170),
-        Color32::from_rgb(122, 196, 188),
-        Color32::from_rgb(158, 212, 205),
-        Color32::from_rgb(190, 226, 221),
-    ];
+    let palette = pal().bar_ramp;
     let label_width = 92.0_f32;
     let value_width = 236.0_f32;
     let track_left = rect.left() + label_width;
@@ -800,20 +808,20 @@ pub fn draw_adduct_bars(ui: &mut Ui, items: &[AdductAggregate]) -> Option<String
         );
         let is_hovered = pointer.is_some_and(|pos| row_rect.contains(pos));
         if is_hovered {
-            painter.rect_filled(row_rect, CornerRadius::same(6), Color32::from_rgb(240, 248, 247));
+            painter.rect_filled(row_rect, CornerRadius::same(6), pal().row_alt);
         }
         painter.text(
             Pos2::new(rect.left() + 8.0, top + row_height / 2.0),
             Align2::LEFT_CENTER,
             &item.adduct,
             mono(12.5),
-            TEXT,
+            pal().text,
         );
         let track = Rect::from_min_max(
             Pos2::new(track_left, top + 9.0),
             Pos2::new(track_right, top + row_height - 9.0),
         );
-        painter.rect_filled(track, CornerRadius::same(5), Color32::from_rgb(232, 240, 244));
+        painter.rect_filled(track, CornerRadius::same(5), pal().track);
         let share = item.probability_share.clamp(0.0, 100.0) as f32 / 100.0;
         if share > 0.0 {
             let fill = Rect::from_min_max(
@@ -823,7 +831,7 @@ pub fn draw_adduct_bars(ui: &mut Ui, items: &[AdductAggregate]) -> Option<String
             let color = if item.top1_count > 0 {
                 palette[index % palette.len()]
             } else {
-                Color32::from_rgb(196, 210, 218)
+                pal().bar_empty
             };
             painter.rect_filled(fill, CornerRadius::same(5), color);
         }
@@ -840,7 +848,7 @@ pub fn draw_adduct_bars(ui: &mut Ui, items: &[AdductAggregate]) -> Option<String
             Align2::LEFT_CENTER,
             value_text,
             font(11.5),
-            if item.top1_count > 0 { TEXT } else { MUTED },
+            if item.top1_count > 0 { pal().text } else { pal().muted },
         );
         if is_hovered {
             let mean_err = item
@@ -892,13 +900,13 @@ pub fn draw_candidate_rows(ui: &mut Ui, candidates: &[peak_matcher::AdductCandid
                     egui::RichText::new(label)
                         .font(mono(11.5))
                         .strong()
-                        .color(if is_top { ACCENT_DARK } else { TEXT }),
+                        .color(if is_top { pal().accent_dark } else { pal().text }),
                 ),
             );
             let width = (ui.available_width() - 190.0).max(80.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(232, 240, 244));
+            painter.rect_filled(rect, CornerRadius::same(4), pal().track);
             let fill = Rect::from_min_max(
                 rect.min,
                 Pos2::new(rect.left() + rect.width() * (candidate.probability / 100.0) as f32, rect.bottom()),
@@ -907,11 +915,11 @@ pub fn draw_candidate_rows(ui: &mut Ui, candidates: &[peak_matcher::AdductCandid
                 fill,
                 CornerRadius::same(4),
                 if is_top {
-                    ACCENT
+                    pal().accent
                 } else if candidate.probability >= 1.0 {
-                    Color32::from_rgb(120, 190, 182)
+                    pal().bar_soft
                 } else {
-                    Color32::from_rgb(200, 214, 222)
+                    pal().bar_faint
                 },
             );
             ui.add_sized(
@@ -919,7 +927,7 @@ pub fn draw_candidate_rows(ui: &mut Ui, candidates: &[peak_matcher::AdductCandid
                 egui::Label::new(
                     egui::RichText::new(format!("{:.2}%", candidate.probability))
                         .font(mono(11.0))
-                        .color(if is_top { ACCENT_DARK } else { MUTED }),
+                        .color(if is_top { pal().accent_dark } else { pal().muted }),
                 ),
             );
             ui.add_sized(
@@ -927,14 +935,14 @@ pub fn draw_candidate_rows(ui: &mut Ui, candidates: &[peak_matcher::AdductCandid
                 egui::Label::new(
                     egui::RichText::new(format!("{:+.2} ppm", candidate.error_ppm))
                         .font(mono(11.0))
-                        .color(if candidate.within_tolerance { GREEN } else { AMBER }),
+                        .color(if candidate.within_tolerance { pal().green } else { pal().amber }),
                 ),
             );
             if candidate.is_recorded {
                 ui.label(
                     egui::RichText::new("库标注")
                         .size(10.5)
-                        .color(AMBER),
+                        .color(pal().amber),
                 );
             }
         });
@@ -942,6 +950,6 @@ pub fn draw_candidate_rows(ui: &mut Ui, candidates: &[peak_matcher::AdductCandid
     ui.label(
         egui::RichText::new("* 表示数据库原始标注的加合态；概率为启发式评分，非实验验证。")
             .size(11.0)
-            .color(MUTED),
+            .color(pal().muted),
     );
 }

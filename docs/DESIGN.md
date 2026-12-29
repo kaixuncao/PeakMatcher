@@ -91,3 +91,10 @@
 - `cargo test --test matching`（20 项）与 `cargo test --test chem`（16 项）全部通过。
 - 真实数据快照（153 行实验、15 条匹配）经 `examples/real_data_check.rs` 与独立 Python `scripts/verify_real_data_v2.py` 复核通过。
 - 界面流程经 `scripts/ui_flow.py` 自动化与截图检查：ppm/Da 切换、缺字段提示与手动对齐、三标签页、图表点击交互、阈值重算与无效输入、带注释导出（39 列）。
+
+## v1.2.0 增补（2026-12-29）：主题系统与界面美化
+
+- 新增 `src/theme.rs`：`Palette` 结构体（表面/文本/强调/状态/图表共 40+ 颜色字段）+ `Palette::light()` / `Palette::dark()`，当前调色板存于线程局部 `Cell`，绘制代码通过 `pal()` 读取，无需层层传递上下文。
+- `src/app.rs`、`src/charts.rs` 中所有硬编码颜色（17 + 11 个常量与约 40 处字面量）改为调色板字段；重构脚本见 `scripts/theme_refactor.py`。
+- `configure_style` 依据当前主题选择 `Visuals::light()` / `Visuals::dark()`，并在深色下覆盖控件填充色；标题栏新增主题切换芯片（`theme_chip`）与径向光晕（`soft_glow`）；指标卡新增左侧强调色条。
+- 图表：柱形顶部圆角（`top_rounded`）、范围曲线面积填充（逐段凸四边形）、网格/坐标轴/条形配色全部走调色板。
