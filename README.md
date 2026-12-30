@@ -215,6 +215,7 @@ src/
   annotate.rs     分子量分类、加合态推荐与概率聚合
   export.rs       原表风格导出（可选 12 个注释列）
   charts.rs       egui 自绘图表（范围曲线、误差散点、直方图、加合态条形）
+  theme.rs        浅色 / 深色主题调色板与主题切换
   main.rs         程序入口、窗口图标
   app.rs          桌面交互界面（三标签页、容差/对齐模态窗口）
 examples/real_data_check.rs  真实数据快照复核
@@ -228,6 +229,8 @@ scripts/
   ui_smoke.py             界面自动化基础辅助
   ui_probe.py             像素定位与点击辅助
   ui_flow.py              v2 端到端界面流程
+  ui_theme_shot.py        主题切换与深色主题截图
+  theme_refactor.py       颜色常量到调色板的一次性重构脚本
 docs/DESIGN.md    设计规格（v1 + v2 增补）
 docs/PLAN.md      实施计划
 dist/             发布 exe、使用说明与压缩包
